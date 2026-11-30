@@ -10,8 +10,11 @@ public enum HotkeyAction
     EmergencyStopGlobal,
     /// <summary>急停 while EveryStage has focus (after the 歌单 drawer is closed); default Esc.</summary>
     EmergencyStopLocal,
-    /// <summary>投到大屏 (Take): Preview → big screen; default Ctrl+Enter.</summary>
+    /// <summary>投到大屏 (Take): the active window's content from its head; default Ctrl+Enter.</summary>
     Take,
+    /// <summary>从当前位置播放: the active window's content from its current preview position.
+    /// Unbound by default — the operator binds it in 设置 · 热键.</summary>
+    TakeFromCurrentPosition,
     /// <summary>播放 / 暂停 (Space by default, 第二十一轮): the big screen while local media is on air,
     /// otherwise 预览.</summary>
     PauseProgram,
@@ -26,7 +29,8 @@ public enum HotkeyAction
 }
 
 /// <summary>Default key codes (System.Windows.Forms.Keys values, kept as numbers so the settings model
-/// has no WinForms dependency): F12, Esc, Ctrl+Enter, Space, Ctrl+←, Ctrl+→, Ctrl+B.</summary>
+/// has no WinForms dependency): F12, Esc, Ctrl+Enter, Space, Ctrl+←, Ctrl+→, Ctrl+B.
+/// TakeFromCurrentPosition has no default key (0 = unbound).</summary>
 public static class HotkeyDefaults
 {
     private const int Control = 0x20000;
@@ -36,6 +40,7 @@ public static class HotkeyDefaults
         [HotkeyAction.EmergencyStopGlobal] = 123,     // F12
         [HotkeyAction.EmergencyStopLocal] = 27,       // Esc
         [HotkeyAction.Take] = Control | 13,           // Ctrl+Enter
+        [HotkeyAction.TakeFromCurrentPosition] = 0, // unbound: Keys.None, shown as 未设置
         [HotkeyAction.PauseProgram] = 32,             // Space
         [HotkeyAction.PreviousItem] = Control | 37,   // Ctrl+←
         [HotkeyAction.NextItem] = Control | 39,       // Ctrl+→
