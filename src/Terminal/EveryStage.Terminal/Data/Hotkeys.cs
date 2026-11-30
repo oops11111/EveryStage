@@ -12,7 +12,8 @@ public static class Hotkeys
     {
         HotkeyAction.EmergencyStopGlobal => "急停（全局，其他程序在前台也有效）",
         HotkeyAction.EmergencyStopLocal => "急停（本程序内）",
-        HotkeyAction.Take => "投到大屏（Take）",
+        HotkeyAction.Take => "投到大屏（Take，从头）",
+        HotkeyAction.TakeFromCurrentPosition => "从当前位置播放（投到大屏）",
         HotkeyAction.PauseProgram => "播放 / 暂停",
         HotkeyAction.PreviousItem => "上一项（当前环节内）",
         HotkeyAction.NextItem => "下一项（当前环节内）",

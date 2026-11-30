@@ -124,8 +124,10 @@ public sealed partial class PlaybackEngine : IDisposable
     /// (after the cast switch allowed it): the transition layer captures the current picture here.</summary>
     public event Action<MediaFile>? ProgramContentSwitching;
 
-    /// <summary>One-shot transition for the next Program switch (监看 「切换」 / 「淡入淡出」 / 「对调」);
-    /// the transition controller takes it and clears it. Null: the item's own or 设置's transition.</summary>
+    /// <summary>One-shot transition override for the next Program switch; the transition
+    /// controller takes it and clears it. No UI path sets it any more (the transition comes from
+    /// the item override, then 设置 · 大屏过场) — it survives as the override mechanism. Null: the
+    /// item's own or 设置's transition.</summary>
     public TransitionStyle? PendingTransition { get; set; }
 
     /// <summary>Raised instead of <see cref="FileStarted"/> when a "点文件" request reached
@@ -377,7 +379,7 @@ public sealed partial class PlaybackEngine : IDisposable
         return accepted;
     }
 
-    /// <summary>Take/Swap/restore of a snapshot captured while paused (OP-01): the fresh play
+    /// <summary>Take/restore of a snapshot captured while paused (OP-01): the fresh play
     /// starts paused instead of playing. The pause is applied when the load first reaches
     /// Playing — via a one-shot <see cref="StateChanged"/> handler plus a deferred
     /// <see cref="IPlaybackOutput.Post"/> — so the stay/auto timers the load arms first are the

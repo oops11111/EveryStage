@@ -532,10 +532,9 @@ internal static class DocumentTests
         setNotes.Invoke(presenter, new object[] { "" });
         var take = (Button)typeof(SharedPreviewDock).GetField("_takeButton", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(dock)!;
         var monitorFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        // Two identical 监看 windows (captions) and the big-screen status at the top of the column.
+        // Two identical 监看 windows (captions); the big-screen status lives in the title bar.
         var previewStatus = DockWindowField<Label>(dock, 0, "_caption");
         var programStatus = DockWindowField<Label>(dock, 1, "_caption");
-        var localStatus = (Label)typeof(SharedPreviewDock).GetField("_status", monitorFlags)!.GetValue(dock)!;
         var deviceCard = typeof(SharedPreviewDock).GetField("_deviceCard", monitorFlags)!.GetValue(dock)!;
         var deviceFrame = (Control)deviceCard.GetType().GetField("_videoFrame", monitorFlags)!.GetValue(deviceCard)!;
         var deviceCaption = (Label)deviceCard.GetType().GetField("_caption", monitorFlags)!.GetValue(deviceCard)!;
@@ -629,7 +628,7 @@ internal static class DocumentTests
                     && ModernUi.ApplyForegroundRole(errorSuggestion, monitorPalette) && errorSuggestion.ForeColor == monitorPalette.Muted
                     && ModernUi.ApplyForegroundRole(deviceCaption, monitorPalette) && deviceCaption.ForeColor == monitorPalette.Text,
                     $"Monitor error or device caption lost explicit roles under {theme}.");
-                foreach (var monitorStatus in new[] { previewStatus, programStatus, localStatus })
+                foreach (var monitorStatus in new[] { previewStatus, programStatus })
                 {
                     monitorStatus.ForeColor = Color.Magenta;
                     Require(ModernUi.ApplyForegroundRole(monitorStatus, monitorPalette) && monitorStatus.ForeColor == monitorPalette.Muted,
@@ -643,7 +642,7 @@ internal static class DocumentTests
                 Require(notes.ForeColor == monitorPalette.Muted, "Empty presenter notes lost their muted role after theme switching.");
                 Require(monitorMenuColors.ToolStripDropDownBackground == monitorPalette.Surface,
                     "Monitor menu followed the page palette instead of the monitor palette.");
-                Require(dock.BackColor == monitorPalette.Rail && take.BackColor == monitorPalette.AccentFill && take.ForeColor == monitorPalette.AccentFillForeground,
+                Require(dock.BackColor == ModernUi.Mix(monitorPalette.Rail, Color.Black, 0.4f) && take.BackColor == monitorPalette.AccentFill && take.ForeColor == monitorPalette.AccentFillForeground,
                     $"Monitor chrome did not keep its dark palette under {theme}.");
                 Require(runLabel.ForeColor == monitorPalette.Text && runButton.BackColor == monitorPalette.AccentFill,
                     $"Dynamically attached run controls did not use monitor colours under {theme}.");
@@ -673,7 +672,7 @@ internal static class DocumentTests
                     && ModernUi.ApplyForegroundRole(errorTitle, contrastPalette) && errorTitle.ForeColor == SystemColors.WindowText
                     && ModernUi.ApplyBackgroundRole(deviceFrame, contrastPalette) && deviceFrame.BackColor == Color.Black,
                     "Monitor error or media background roles did not respect high contrast.");
-                foreach (var monitorStatus in new[] { previewStatus, programStatus, localStatus })
+                foreach (var monitorStatus in new[] { previewStatus, programStatus })
                 {
                     monitorStatus.ForeColor = Color.Magenta;
                     Require(ModernUi.ApplyForegroundRole(monitorStatus, UiPalette.For(AppTheme.Dark))
@@ -765,7 +764,7 @@ internal static class DocumentTests
                 "A dialog created in high contrast could not restore distinct warning and ordinary text roles.");
             Require(!ModernUi.Palette.IsHighContrast && button.BackColor == UiPalette.Normal(AppTheme.Tech).AccentFill,
                 "Leaving high contrast did not restore the configured theme.");
-            Require(dock.BackColor == UiPalette.Normal(AppTheme.Dark).Rail && take.BackColor == UiPalette.Normal(AppTheme.Dark).AccentFill,
+            Require(dock.BackColor == ModernUi.Mix(UiPalette.Normal(AppTheme.Dark).Rail, Color.Black, 0.4f) && take.BackColor == UiPalette.Normal(AppTheme.Dark).AccentFill,
                 "Monitor did not restore its dark palette after high contrast.");
             using (var modalOwner = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Opacity = 0 })
             {
@@ -1083,21 +1082,24 @@ internal static class DocumentTests
         Require(WaitFor(() => feedbackProgram.State == PlaybackChannelState.Failed, 3000) && lastFeedback.GetValue(window) == null,
             "Failed output generated a success notification.");
         var statusDock = (SharedPreviewDock)typeof(MainWindow).GetField("_previewDock", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
-        var programStatusLabel = (Label)typeof(SharedPreviewDock).GetField("_status", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(statusDock)!;
-        typeof(SharedPreviewDock).GetMethod("RefreshNow", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(statusDock, null);
-        programStatusLabel.ForeColor = Color.Magenta;
-        Require(ModernUi.ApplyForegroundRole(programStatusLabel, UiPalette.For(AppTheme.Dark))
-            && programStatusLabel.ForeColor == UiPalette.For(AppTheme.Dark).Danger, "Failed program did not retain its danger text role.");
+        var mainWindowFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        // The big-screen status lives in the title bar now (the dock's label is gone): the same
+        // danger-role checks run against MainWindow's label, refreshed via UpdateStatusLabel.
+        var titleStatusLabel = (Label)typeof(MainWindow).GetField("_statusLabel", mainWindowFlags)!.GetValue(window)!;
+        typeof(MainWindow).GetMethod("UpdateStatusLabel", mainWindowFlags)!.Invoke(window, null);
+        titleStatusLabel.ForeColor = Color.Magenta;
+        Require(ModernUi.ApplyForegroundRole(titleStatusLabel, UiPalette.For(AppTheme.Dark))
+            && titleStatusLabel.ForeColor == UiPalette.For(AppTheme.Dark).Danger, "Failed program did not retain its danger text role.");
         string readyImage = Path.Combine(dir, "onair.png");
         using (var bitmap = new Bitmap(32, 24)) bitmap.Save(readyImage, ImageFormat.Png);
         var readyFile = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
         feedbackProgram.RequestPlay(readyFile);
         Require(WaitFor(() => ReferenceEquals(lastFeedback.GetValue(window), readyFile), 3000), "Ready Program output did not generate feedback.");
-        typeof(SharedPreviewDock).GetMethod("RefreshNow", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(statusDock, null);
-        programStatusLabel.ForeColor = Color.Magenta;
-        Require(ModernUi.ApplyForegroundRole(programStatusLabel, UiPalette.For(AppTheme.Dark))
-            && programStatusLabel.ForeColor == UiPalette.For(AppTheme.Dark).Danger,
-            $"Live program status is not shown in the on-air (danger) role (output={outputState.State}, source={outputState.Source}, engine={feedbackProgram.State}, label={programStatusLabel.Text}).");
+        typeof(MainWindow).GetMethod("UpdateStatusLabel", mainWindowFlags)!.Invoke(window, null);
+        titleStatusLabel.ForeColor = Color.Magenta;
+        Require(ModernUi.ApplyForegroundRole(titleStatusLabel, UiPalette.For(AppTheme.Dark))
+            && titleStatusLabel.ForeColor == UiPalette.For(AppTheme.Dark).Danger,
+            $"Live program status is not shown in the on-air (danger) role (output={outputState.State}, source={outputState.Source}, engine={feedbackProgram.State}, label={titleStatusLabel.Text}).");
         var dock = (SharedPreviewDock)typeof(MainWindow).GetField("_previewDock", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
         Require(WaitFor(() => typeof(SharedPreviewDock).GetField("_flashingCard", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(dock) == null, 2000),
             "On-air flash did not finish.");
@@ -1413,7 +1415,7 @@ internal static class DocumentTests
         var showPanel = type.GetMethod("ShowPanel", flags)!;
         var applyTheme = type.GetMethod("ApplyTheme", flags)!;
         var dock = type.GetField("_previewDock", flags)!.GetValue(window)!;
-        var stopOutput = (Control)dock.GetType().GetField("_stopOutputButton", flags)!.GetValue(dock)!;
+        var topRowButton = (Control)dock.GetType().GetField("_collapseButton", flags)!.GetValue(dock)!;
         // Moving the window partly off screen is kept (no bounce back); only a title bar dragged out of
         // reach is brought back. WinForms raises ResizeBegin/ResizeEnd around a move as well.
         {
@@ -1544,7 +1546,7 @@ internal static class DocumentTests
         {
             window.Size = size;
             Pump(150);
-            Require(stopOutput.Bottom <= ((Control)dock).ClientSize.Height,
+            Require(topRowButton.Bottom <= ((Control)dock).ClientSize.Height,
                 $"监看 column controls overflow at {size.Width}×{size.Height}.");
             foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light, AppTheme.Tech })
             {

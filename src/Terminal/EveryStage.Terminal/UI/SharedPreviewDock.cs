@@ -10,7 +10,8 @@ namespace EveryStage.Terminal.UI;
 /// <summary>
 /// 「监看」— the right-hand column beside every main page.
 ///
-/// Top row: the big screen's status, 「停止输出」 and 「收起」. Below it two identical monitor windows whose
+/// Top row: 「演讲者视图」 and 「收起」 — the big screen's status, 「停止输出」 and 「黑场」 live
+/// in the title bar. Below it two identical monitor windows whose
 /// captions name their role and path (DEV-19/DEV-22: 播出窗·PGM / 预览窗·PVW, plus 原生/静态/静态（已降级）).
 /// Each window has its own preview engine and the same compact transport, and either plays
 /// its own content locally or follows the big screen: then it shows exactly what the extended display
@@ -18,7 +19,7 @@ namespace EveryStage.Terminal.UI;
 /// MainWindow decides which window does what (<see cref="ProgramWindow"/>, <see cref="FreeWindow"/>):
 /// a cast goes on air and the window already following the big screen keeps following it, else the
 /// first free window starts to, else the top one; a file dropped on a window plays in that window.
-/// Between the windows: 切换 / 淡入淡出 / ⇄ 对调, which put the active local window on air.
+/// Between the windows: a single 「切换」 button, which puts the active local window on air from its head.
 ///
 /// When a window's engine fails, an error card covers it (重试 / 跳过 / 从文件库移除 / 用系统程序打开).
 /// Laid out by hand (<see cref="OnLayout"/>): the two windows share whatever height is left.
@@ -73,15 +74,10 @@ internal sealed class SharedPreviewDock : Panel
     private const string IconFont = "Segoe MDL2 Assets";
 
     private readonly OutputStateMachine _stateMachine;
-    private readonly Label _status;
     private readonly RoundedActionButton _presenterButton;
-    private readonly RoundedActionButton _stopOutputButton;
     private readonly RoundedActionButton _collapseButton;
     private readonly MonitorWindow[] _windows;
     private readonly RoundedActionButton _takeButton;
-    private readonly RoundedActionButton _fadeButton;
-    private readonly RoundedActionButton _swapButton;
-    private readonly RoundedActionButton _ftbButton;
     private readonly DeviceCastCard _deviceCard;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly ToolTip _toolTip = new();
@@ -92,14 +88,6 @@ internal sealed class SharedPreviewDock : Panel
     private bool _deviceOnProgram;
     private DocumentControlBar? _documentBar;
     private Func<string, string[], Task<int?>>? _confirmAsync;
-
-    /// <summary>DEV-18: FTB — the host toggles the fade-to-black. The button is plain (never red),
-    /// clearly distinct from e-stop, and does not replace F12.</summary>
-    public event Action? FadeToBlackRequested;
-
-    /// <summary>DEV-18: whether the FTB black is currently on screen (fading or held) — the
-    /// button's checked look. Wired by the host; null reads as off.</summary>
-    public Func<bool>? FadeToBlackActive { get; set; }
 
     /// <summary>Reload decisions (DEV-06): forwarded to the document bar when it is bound — a
     /// non-modal notice instead of a modal dialog. See <see cref="DocumentControlBar.ConfirmAsync"/>.</summary>
@@ -129,13 +117,10 @@ internal sealed class SharedPreviewDock : Panel
     /// <summary>The bottom window's surface (MainWindow builds the second preview engine on it).</summary>
     public PreviewSurface SecondSurface => _windows[1].Surface;
 
-    /// <summary>The active local window on air: 「切换」 passes <see cref="TransitionStyle.Cut"/>, 「淡入淡出」
-    /// <see cref="TransitionStyle.Dissolve"/>.</summary>
-    public event Action<TransitionStyle>? TakeRequested;
-
-    /// <summary>「⇄ 对调」: the active local window goes on air with a fade, what was on air comes back into
-    /// the window that was following the big screen, paused.</summary>
-    public event Action? SwapRequested;
+    /// <summary>The active local window on air: 「切换」 puts it on air from its head (the transition
+    /// comes from the item override, then 设置 · 大屏过场). The 从当前位置播放 hotkey takes the
+    /// preview position instead; both funnel through MainWindow.</summary>
+    public event Action? TakeRequested;
 
     /// <summary>A file (from the library) or a path (from Explorer) was dropped on window 0 / 1.</summary>
     public event Action<int, MediaFile?, string?>? FileDropped;
@@ -175,15 +160,8 @@ internal sealed class SharedPreviewDock : Panel
         BackColor = Color.Transparent;
         DoubleBuffered = true;
 
-        // Top row: big-screen status · 停止输出 · 收起.
-        _status = ModernUi.SetForegroundRole(new Label
-        {
-            Text = "○ 大屏待机", AutoSize = false, AutoEllipsis = true, Font = new Font(ModernUi.UiFontSemibold, 9.5F),
-            TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "大屏状态",
-        }, UiForegroundRole.Muted);
-        _stopOutputButton = TextButton("■ 停止输出", "停止扩展屏上的输出（急停 F12）");
-        ModernUi.StyleButton(_stopOutputButton, danger: true);
-        _stopOutputButton.AccessibleName = "停止输出（急停 F12）";
+        // Top row: 演讲者视图 · 收起. The big-screen status, the stop button and the
+        // 黑场 button live in the title bar now; this column no longer repeats them.
         _presenterButton = TextButton("演讲者视图", "打开演讲者视图（需有正在放映的演示文稿）");
         _presenterButton.Font = new Font(ModernUi.UiFont, 8.5F);
         _presenterButton.AccessibleName = "打开演讲者视图";
@@ -194,22 +172,10 @@ internal sealed class SharedPreviewDock : Panel
 
         _windows = new[] { new MonitorWindow(this, 0), new MonitorWindow(this, 1) };
 
-        _takeButton = TextButton("切换 ↓", "把正在本地播放的窗口直接切到大屏");
+        _takeButton = TextButton("切换 ↓", "把活动窗口的内容从头切到大屏");
         ModernUi.StyleButton(_takeButton, primary: true);
         _takeButton.Font = new Font(ModernUi.UiFontSemibold, 10F);
         _takeButton.AccessibleName = "切换到大屏";
-        _fadeButton = TextButton("淡入淡出 ↓", "把正在本地播放的窗口淡入淡出切到大屏，时长同「设置 · 大屏过场」");
-        ModernUi.StyleButton(_fadeButton, primary: true);
-        _fadeButton.Font = new Font(ModernUi.UiFontSemibold, 10F);
-        _fadeButton.AccessibleName = "淡入淡出到大屏";
-        _swapButton = TextButton("⇄ 对调", "本地窗口的内容淡入淡出上屏，原大屏内容回到另一个窗口（暂停）");
-        // DEV-18: FTB sits with the other program-output actions (Take / Fade / Swap) but is
-        // plainly styled — never red, never primary — so it cannot be mistaken for a stop.
-        _ftbButton = TextButton("黑场", "黑场（FTB）：画面与节目声音一起淡出，输出不断开；再按恢复（Ctrl+B，可在设置 · 热键里改）");
-        ModernUi.StyleButton(_ftbButton);
-        _ftbButton.Font = new Font(ModernUi.UiFontSemibold, 10F);
-        _ftbButton.AccessibleName = "黑场（FTB）";
-        _ftbButton.Click += (_, _) => FadeToBlackRequested?.Invoke();
 
         _deviceCard = new DeviceCastCard();
         _deviceCard.TakeRequested += () => DeviceTakeRequested?.Invoke();
@@ -218,18 +184,15 @@ internal sealed class SharedPreviewDock : Panel
         _deviceCard.VideoHost.SizeChanged += (_, _) => DeviceVideoHostResized?.Invoke(
             Math.Max(1, _deviceCard.VideoHost.ClientSize.Width), Math.Max(1, _deviceCard.VideoHost.ClientSize.Height));
 
-        var statusMenu = new ContextMenuStrip();
-        var presenterItem = statusMenu.Items.Add("打开演讲者视图", null, (_, _) => OpenPresenterView(userInitiated: true));
-        statusMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null;
-        _status.ContextMenuStrip = statusMenu;
+        var presenterMenu = new ContextMenuStrip();
+        var presenterItem = presenterMenu.Items.Add("打开演讲者视图", null, (_, _) => OpenPresenterView(userInitiated: true));
+        presenterMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null;
+        _presenterButton.ContextMenuStrip = presenterMenu;
 
-        Controls.AddRange(new Control[] { _status, _presenterButton, _stopOutputButton, _collapseButton, _takeButton, _fadeButton, _swapButton, _ftbButton, _deviceCard.Card });
+        Controls.AddRange(new Control[] { _presenterButton, _collapseButton, _takeButton, _deviceCard.Card });
         foreach (var window in _windows) window.AddTo(this);
 
-        _takeButton.Click += (_, _) => TakeRequested?.Invoke(TransitionStyle.Cut);
-        _fadeButton.Click += (_, _) => TakeRequested?.Invoke(TransitionStyle.Dissolve);
-        _swapButton.Click += (_, _) => SwapRequested?.Invoke();
-        _stopOutputButton.Click += (_, _) => StopProgramRequested?.Invoke();
+        _takeButton.Click += (_, _) => TakeRequested?.Invoke();
 
         _timer = new System.Windows.Forms.Timer { Interval = 200 };
         _timer.Tick += (_, _) => RefreshNow();
@@ -355,7 +318,7 @@ internal sealed class SharedPreviewDock : Panel
         // them to this column. The term stays because SetRunControls is still API (the
         // self-tests embed their own controls through it) and the formula must stay correct
         // for them; in production the monitors get the full height back.
-        int fixedHeight = button + gap                                   // status row
+        int fixedHeight = button + gap                                   // top row
             + windowChrome * 2 + gap                                     // captions + transports
             + documentHeight
             + S(36) + gap                                                // take row
@@ -399,15 +362,9 @@ internal sealed class SharedPreviewDock : Panel
         int first = Math.Min(fullMonitor, monitorsTotal / 2), second = Math.Min(fullMonitor, monitorsTotal - first);
 
         int y = area.Top;
-        int collapseWidth = S(64), stopWidth = S(96), presenterWidth = S(76);
+        int collapseWidth = S(64), presenterWidth = S(76);
         _collapseButton.Bounds = new Rectangle(area.Right - collapseWidth, y, collapseWidth, button);
-        _stopOutputButton.Bounds = new Rectangle(_collapseButton.Left - S(6) - stopWidth, y, stopWidth, button);
-        // The status text keeps at least 56 px; below that the presenter button gives way (the
-        // status row's right-click menu still opens the view) instead of squeezing the status
-        // down to an ellipsis.
-        _presenterButton.Visible = _stopOutputButton.Left - S(6) - presenterWidth - S(8) - x >= S(56);
-        _presenterButton.Bounds = new Rectangle(_stopOutputButton.Left - S(6) - presenterWidth, y, presenterWidth, button);
-        _status.Bounds = new Rectangle(x, y, Math.Max(1, (_presenterButton.Visible ? _presenterButton.Left : _stopOutputButton.Left) - S(8) - x), button);
+        _presenterButton.Bounds = new Rectangle(_collapseButton.Left - S(6) - presenterWidth, y, presenterWidth, button);
         y += button + gap;
 
         y = _windows[0].Layout(x, y, w, first, S);
@@ -417,13 +374,7 @@ internal sealed class SharedPreviewDock : Panel
             y += button + S(6);
         }
 
-        // DEV-18: the FTB button is compact ("黑场" needs little room) so Take/Fade keep
-        // most of their width; Swap keeps its fixed width at the right.
-        int swapWidth = S(72), ftbWidth = S(58), takeWidth = (w - swapWidth - ftbWidth - S(18)) / 2;
-        _takeButton.Bounds = new Rectangle(x, y, takeWidth, S(36));
-        _fadeButton.Bounds = new Rectangle(x + takeWidth + S(6), y, takeWidth, S(36));
-        _ftbButton.Bounds = new Rectangle(x + (takeWidth + S(6)) * 2, y, ftbWidth, S(36));
-        _swapButton.Bounds = new Rectangle(area.Right - swapWidth, y, swapWidth, S(36));
+        _takeButton.Bounds = new Rectangle(x, y, w, S(36));
         y += S(36) + gap;
 
         y = _windows[1].Layout(x, y, w, second, S);
@@ -514,7 +465,9 @@ internal sealed class SharedPreviewDock : Panel
     internal void RefreshTheme()
     {
         var palette = MonitorPalette;
-        BackColor = palette.Rail;
+        // Dock-local darkened Rail (each channel x0.6 via a 0.4 mix toward black; the shared
+        // UiPalette.Rail itself is untouched). High contrast keeps the system colour.
+        BackColor = palette.IsHighContrast ? palette.Rail : ModernUi.Mix(palette.Rail, Color.Black, 0.4f);
         foreach (var window in _windows) window.RefreshTheme(palette);
         RefreshNow();
     }
@@ -605,8 +558,8 @@ internal sealed class SharedPreviewDock : Panel
     internal Func<bool>? AdditionalStopCondition { get; set; }
 
     /// <summary>Whether stopping output is meaningful right now — the single rule shared by the
-    /// title-bar stop button and this column's stop button (U1-06): the program is live, a monitor
-    /// window is playing or loading, or the host reports another stoppable source.</summary>
+    /// title-bar stop button and the collapsed column's stop entry (U1-06, DEV-22): the program
+    /// is live, a monitor window is playing or loading, or the host reports another stoppable source.</summary>
     internal bool StopAvailable => _stateMachine.State == OutputState.Active
         || _windows.Any(w => w.Engine is { State: not PlaybackChannelState.Idle })
         || (AdditionalStopCondition?.Invoke() ?? false);
@@ -628,24 +581,10 @@ internal sealed class SharedPreviewDock : Panel
         bool programLive = _stateMachine.State == OutputState.Active;
         var source = programLive ? _stateMachine.Source : ProgramSource.None;
         // OP-09: a GPU device loss stops the engine without migrating the state machine, so
-        // Compute alone would still read Live — the recorded failure overrides it until output
-        // stops or the engine plays again.
+        // the recorded failure overrides the computed state until output stops or the engine
+        // plays again. The failure text itself lives in the title bar now (MainWindow).
         if (!programLive || _program?.State is PlaybackChannelState.Playing or PlaybackChannelState.Paused)
             _programFailed = false;
-        var programState = _programFailed
-            ? ProgramOutputState.Failed
-            : ProgramStatus.Compute(_program != null, programLive, _program?.State);
-        (string statusText, UiForegroundRole statusRole) = programState switch
-        {
-            ProgramOutputState.Disconnected => ("○ 未连接扩展屏 · 仅本机播放", UiForegroundRole.Muted),
-            ProgramOutputState.Failed => ("● 大屏播放失败", UiForegroundRole.Danger),
-            ProgramOutputState.Live when source == ProgramSource.DeviceCast => ("● 大屏输出中 · 设备来投", UiForegroundRole.Danger),
-            ProgramOutputState.Live => ("● 大屏输出中" + (_program?.CurrentFile is { } pf ? " · " + Path.GetFileName(pf.SourcePath) : "")
-                + (_program?.IsPaused == true ? " · 已暂停" : ""), UiForegroundRole.Danger),
-            _ => (_stateMachine.CastSwitchOn ? "○ 大屏待机" : "○ 大屏待机 · 投屏开关已关闭", _stateMachine.CastSwitchOn ? UiForegroundRole.Muted : UiForegroundRole.Warning),
-        };
-        SetTextRole(_status, statusText, statusRole);
-        _stopOutputButton.Enabled = StopAvailable;
         _presenterButton.Enabled = show != null;
 
         foreach (var window in _windows) window.Refresh(palette, _program, programLive, source, window.Index == _activeWindow);
@@ -654,21 +593,7 @@ internal sealed class SharedPreviewDock : Panel
         var activeState = active.Engine?.State ?? PlaybackChannelState.Idle;
         bool canTake = _program != null && !active.SyncedToProgram && active.Engine?.CurrentFile != null
             && activeState is not (PlaybackChannelState.Idle or PlaybackChannelState.Failed or PlaybackChannelState.Loading);
-        _takeButton.Enabled = _fadeButton.Enabled = canTake;
-        // Swap additionally needs something on air to swap back (OP-28): with nothing on air —
-        // machine idle, a device cast, a load still in flight, or a failed load — it would
-        // silently degenerate to a plain Take, so the button greys out instead.
-        _swapButton.Enabled = canTake && source == ProgramSource.LocalMedia
-            && _program is { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused, CurrentFile: not null };
-        // DEV-18: FTB only while local media is on air (a device cast owns the picture, and
-        // with nothing on air there is nothing to black out) — the same gate as the host's
-        // ToggleFadeToBlack. While black is up the button reads checked (accent fill, like
-        // the document bar's toggles), plain otherwise: never red, never a stop look.
-        _ftbButton.Enabled = programLive && source == ProgramSource.LocalMedia;
-        bool ftbOn = FadeToBlackActive?.Invoke() == true;
-        var ftbBack = ftbOn ? palette.AccentFill : palette.Surface;
-        if (_ftbButton.BackColor != ftbBack) { _ftbButton.BackColor = ftbBack; _ftbButton.Invalidate(); }
-        _ftbButton.ForeColor = ftbOn ? palette.AccentFillForeground : palette.Text;
+        _takeButton.Enabled = canTake;
 
         _deviceCard.Update(_deviceConnected, _deviceName ?? "设备来投", _deviceOnProgram,
             _program == null ? "未连接扩展屏" : "等待设备来投", _program != null,
@@ -956,8 +881,8 @@ internal sealed class SharedPreviewDock : Panel
             bool following = _synced && programLive;
             bool previewing = !_synced && hasContent && state != PlaybackChannelState.Failed;
             var wash = palette.IsHighContrast || (!following && !previewing) ? Color.Transparent
-                : following ? ModernUi.Mix(palette.SurfaceRaised, palette.Danger, 0.30f)
-                : ModernUi.Mix(palette.SurfaceRaised, palette.Preview, 0.18f);
+                : following ? ModernUi.Mix(palette.SurfaceRaised, palette.Danger, 0.42f)
+                : ModernUi.Mix(palette.SurfaceRaised, palette.Preview, 0.30f);
             if (_caption.BackColor != wash) _caption.BackColor = wash;
             SetTextRole(_caption, caption, following || previewing ? UiForegroundRole.Text
                 : state == PlaybackChannelState.Failed ? UiForegroundRole.Danger : file == null ? UiForegroundRole.Muted
@@ -1209,17 +1134,6 @@ internal sealed class SharedPreviewDock : Panel
             }
             ApplyButtons(this);
         }
-    }
-}
-
-/// <summary>Derives <see cref="ProgramOutputState"/> from what the Terminal knows.</summary>
-internal static class ProgramStatus
-{
-    public static ProgramOutputState Compute(bool displayBound, bool outputActive, PlaybackChannelState? programEngineState)
-    {
-        if (!displayBound) return ProgramOutputState.Disconnected;
-        if (programEngineState == PlaybackChannelState.Failed) return ProgramOutputState.Failed;
-        return outputActive ? ProgramOutputState.Live : ProgramOutputState.Standby;
     }
 }
 

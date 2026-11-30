@@ -69,6 +69,7 @@ public sealed class MainWindow : GradientForm
     private ToastNotification? _pendingTakeToast;
     private readonly Label _statusLabel;
     private readonly RoundedActionButton _emergencyStop;
+    private readonly RoundedActionButton _ftbButton;
     private readonly EmergencyStopHotkey _emergencyHotkey;
     /// <summary>A device is connected but held in the preview window only (not on Program). When
     /// the monitor column is collapsed the device card is invisible, so the title-bar status
@@ -289,8 +290,7 @@ public sealed class MainWindow : GradientForm
             PlayInWindow(dropped, window);
         };
         _previewDock.AttachProgram(playback);
-        _previewDock.TakeRequested += style => TakePreviewToProgram(style);
-        _previewDock.SwapRequested += SwapPreviewAndProgram;
+        _previewDock.TakeRequested += () => TakePreviewToProgram(fromStart: true);
         _previewDock.StopProgramRequested += StopProgramOutput;
         _previewDock.TogglePauseRequested += TogglePlayPause; // DEV-11: presenter-window Space
         _previewDock.DeviceTakeRequested += () => DeviceTakeRequested?.Invoke();
@@ -346,14 +346,12 @@ public sealed class MainWindow : GradientForm
         _music.Changed += OnMusicChanged; // music start/stop changes StopAvailable (OP-04)
         // DEV-18: the FTB controller reads everything through delegates (the program engine
         // is swapped by AttachPlaybackEngine, the duration is a live setting), so it is built
-        // once here. The dock button and Ctrl+B both funnel through ToggleFadeToBlack below.
+        // once here. The title-bar 黑场 button and Ctrl+B both funnel through ToggleFadeToBlack below.
         _ftbController = new FadeToBlackController(
             () => _playback,
             () => _music,
             () => ProgramScreenBounds?.Invoke(),
             () => _settingsStore.Current.FadeToBlackMilliseconds);
-        _previewDock.FadeToBlackRequested += ToggleFadeToBlack;
-        _previewDock.FadeToBlackActive = () => _ftbController.IsActive;
         _musicBar = new MusicBar(_music) { Dock = DockStyle.Bottom };
         _musicDrawer = new MusicDrawer(_music, _library) { Dock = DockStyle.Bottom };
         _musicBar.PlaylistsRequested += _musicDrawer.Toggle;
@@ -410,9 +408,8 @@ public sealed class MainWindow : GradientForm
         hotkeysButton.Click += (_, _) => { using var dialog = new HotkeyListDialog(_settingsStore.Current); dialog.ShowDialog(this); };
 
         var titleBar = new AppTitleBar(this, "终端机");
-        // Three stop buttons share one rule (SharedPreviewDock.StopAvailable): this one in the title
-        // bar, reachable from every page, the dock's own button beside the monitors (U1-06), and the
-        // collapsed column's red entry (DEV-22).
+        // Two stop buttons share one rule (SharedPreviewDock.StopAvailable): this one in the title
+        // bar, reachable from every page, and the collapsed column's red entry (DEV-22).
         _emergencyStop = new RoundedActionButton
         {
             Text = "■ 停止输出", AccessibleName = "停止输出（急停 F12）", Width = 140,
@@ -421,6 +418,17 @@ public sealed class MainWindow : GradientForm
         ModernUi.StyleButton(_emergencyStop, primary: true, danger: true);
         _emergencyStop.Click += (_, _) => StopProgramOutput();
         titleBar.AddAction(_emergencyStop);
+        // The 黑场 button lives in the title bar now (the dock's copy is gone): plainly styled —
+        // never red, never primary — so it cannot be mistaken for a stop. Its enable rule and
+        // checked look are refreshed in UpdateStatusLabel, like the stop button's.
+        _ftbButton = new RoundedActionButton
+        {
+            Text = "黑场", AccessibleName = "黑场（FTB）", Width = 72,
+        };
+        ModernUi.StyleButton(_ftbButton);
+        new ToolTip().SetToolTip(_ftbButton, "黑场（FTB）：画面与节目声音一起淡出，输出不断开；再按恢复（Ctrl+B，可在设置 · 热键里改）");
+        _ftbButton.Click += (_, _) => ToggleFadeToBlack();
+        titleBar.AddAction(_ftbButton);
         titleBar.AddStatus(_statusLabel); // U1-01: the output status sits in the title bar
 
         // WinForms docks the back-most control first: the title bar takes the full top edge, then the
@@ -695,6 +703,7 @@ public sealed class MainWindow : GradientForm
         _monitorColumn.Padding = _monitorCollapsed ? new Padding(LogicalToDeviceUnits(4), LogicalToDeviceUnits(10), LogicalToDeviceUnits(4), 0) : Padding.Empty;
         _expandMonitorButton.Height = LogicalToDeviceUnits(30);
         if (_emergencyStop != null) _emergencyStop.Width = Math.Max(LogicalToDeviceUnits(72), _emergencyStop.PreferredContentWidth());
+        if (_ftbButton != null) _ftbButton.Width = Math.Max(LogicalToDeviceUnits(56), _ftbButton.PreferredContentWidth());
         if (_toastStack != null) PlaceToastStack();
     }
 
@@ -778,6 +787,9 @@ public sealed class MainWindow : GradientForm
         _collapseStopButton.BackColor = ModernUi.Palette.DangerFill;
         _collapseStopButton.ForeColor = ModernUi.Palette.DangerFillForeground;
         foreach (Control hosted in _panelHost.Controls) _panelPalettes[hosted] = ModernUi.Palette;
+        // The 黑场 button's colours come from the current palette via UpdateStatusLabel — a
+        // theme change must refresh them too, not just output-state changes.
+        UpdateStatusLabel();
     }
 
     private void OnStateChanged(OutputState state)
@@ -785,10 +797,12 @@ public sealed class MainWindow : GradientForm
         // Program on air (local media or a device cast) → Preview goes silent so monitor audio can
         // never leak into the venue; it comes back when Program stops.
         _preview.Muted = _preview2.Muted = state == OutputState.Active;
-        UpdateStatusLabel();
         // DEV-18: leaving Active resets the FTB state (a disconnect mid-fade must not leave a
         // dim or a curtain behind for the next show). Entering Active needs no action.
+        // The status refresh runs after the reset so the title-bar 黑场 button's checked look
+        // reflects the reset state, not the pre-reset one.
         if (state != OutputState.Active) _ftbController.Reset();
+        UpdateStatusLabel();
         // DEV-15: output stopping may make the empty state showable again (the banner
         // never shows while output is Active — RefreshFirstRunBanner hides it then).
         RefreshFirstRunBanner();
@@ -857,8 +871,8 @@ public sealed class MainWindow : GradientForm
     /// window starts to — see <see cref="CastFile"/>). Nothing is paused: the old "pause Preview
     /// in the same step" behaviour died with the <see cref="PausePreview"/> calls (OP-24), and the
     /// operator avoids hearing/watching it twice only because the following window's own playback
-    /// is stopped by the sync, not by a pause. Only the dock's 「投到大屏」 continues from the
-    /// Preview position.</summary>
+    /// is stopped by the sync, not by a pause. Only the 从当前位置播放 hotkey continues from the
+    /// Preview position; the dock's 「切换」 and this path both start from the head.</summary>
     private void TakeFileToProgram(MediaFile file)
     {
         // Double-click: the 投屏 key unless 设置 made it the single click (then the click already cast it).
@@ -949,13 +963,16 @@ public sealed class MainWindow : GradientForm
         _toastStack.Show($"已上屏：{Path.GetFileName(file.SourcePath)}", ToastSeverity.Info);
     }
 
-    /// <summary>"投到大屏" in the dock: continue the Preview content (file, activity position and play
-    /// position) on Program. The taken-from window then FOLLOWS the big screen — its own playback
+    /// <summary>"投到大屏": the active window's content goes on air from its head — position zero,
+    /// no carried slide/page state, playing — or, via the 从当前位置播放 hotkey, from the captured
+    /// preview position. The taken-from window then FOLLOWS the big screen — its own playback
     /// is stopped by the sync and it shows the Program mirror (OP-24: it does not "hold Preview
     /// on that frame"; re-taking from it is refused by the Take guard). The other window keeps
-    /// whatever it was playing.</summary>
-    /// <param name="style">切换 / 淡入淡出 from the dock; null (Ctrl+Enter) uses the item's or 设置's transition.</param>
-    private async void TakePreviewToProgram(TransitionStyle? style = null)
+    /// whatever it was playing. The transition is never forced here: PendingTransition stays null
+    /// so the curtain resolves the per-item override, then 设置 · 大屏过场.</summary>
+    /// <param name="fromStart">true (the 切换 button and Ctrl+Enter): from the head; false (the
+    /// 从当前位置播放 hotkey): from the current preview position.</param>
+    private async void TakePreviewToProgram(bool fromStart)
     {
         int window = _previewDock.ActiveWindow;
         var engine = WindowEngine(window);
@@ -981,62 +998,24 @@ public sealed class MainWindow : GradientForm
             _toastStack.Show(reason, ToastSeverity.Warning);
             return;
         }
-        if (engine.CaptureSnapshot() is not { } snapshot)
+        if (engine.CaptureSnapshot() is not { } captured)
         {
             _toastStack.Show("本地窗口里没有可以投到大屏的内容。", ToastSeverity.Warning);
             return;
         }
-        if (_playback != null) _playback.PendingTransition = style;
+        // From the head: the same zeroed shape CastFile uses for a fresh play — media at
+        // position zero, documents at their configured start (null slide/page state means the
+        // file's StartPage / initial viewport, never the browsed position), playing. A
+        // snapshot of the file already on air is still refused by TakeSnapshotAsync (OP-16).
+        var snapshot = fromStart
+            ? captured with { Position = TimeSpan.Zero, Paused = false, PdfState = null, Slide = null }
+            : captured;
         // The window taken from now follows the big screen (its own playback stops: no double audio).
-        // DEV-06: null means another Take decision is already pending — leave PendingTransition
-        // alone, the pending decision owns the take.
+        // DEV-06: null means another Take decision is already pending — the pending decision
+        // owns the take, including any pending transition.
         bool? took = await TakeSnapshotAsync(snapshot);
         if (took == true) _previewDock.SyncWindowToProgram(window);
         else if (took == false && _playback != null) _playback.PendingTransition = null;
-    }
-
-    /// <summary>「⇄ 对调」: the active window's content goes on air with a fade, and what was
-    /// on air comes back into the window that followed the big screen, forced paused (OP-01)
-    /// — it does NOT keep playing, so pressing it again swaps back. With nothing on air
-    /// there is nothing to swap back: the Take still happens and a toast says so (OP-28).</summary>
-    private async void SwapPreviewAndProgram()
-    {
-        var onAir = _stateMachine.State == OutputState.Active && _stateMachine.Source == ProgramSource.LocalMedia
-            ? _playback?.CaptureSnapshot() : null;
-        int window = _previewDock.ActiveWindow;
-        int? programWindow = _previewDock.ProgramWindow;
-        var engine = WindowEngine(window);
-        if (programWindow == window || engine.State is PlaybackChannelState.Loading or PlaybackChannelState.Failed
-            || engine.CaptureSnapshot() is not { } next)
-        {
-            _toastStack.Show("本地窗口里没有可以对调的内容。", ToastSeverity.Warning);
-            return;
-        }
-        if (_playback != null) _playback.PendingTransition = TransitionStyle.Dissolve;
-        // DEV-06: null means another Take decision is already pending — leave PendingTransition
-        // alone, the pending decision owns the take.
-        bool? took = await TakeSnapshotAsync(next);
-        if (took != true)
-        {
-            if (took == false && _playback != null) _playback.PendingTransition = null;
-            return;
-        }
-        _previewDock.SyncWindowToProgram(window);
-        // What was on air comes back, paused, into the window that followed the big screen.
-        // The button greys out when there is nothing on air (OP-28), but if Swap is invoked
-        // anyway, say plainly that this was a Take, not a swap — never silently degenerate.
-        if (onAir == null)
-        {
-            _toastStack.Show("大屏上没有可换回的内容，这次只投不换。", ToastSeverity.Warning);
-            return;
-        }
-        if (programWindow is not { } back)
-        {
-            _toastStack.Show("没有播出窗，换回的内容无处可放。", ToastSeverity.Warning);
-            return;
-        }
-        _previewDock.UseForLocalPlayback(back);
-        WindowEngine(back).RequestPlay(onAir.Value with { Paused = true }, PlaybackTrigger.ManualSkip);
     }
 
     /// <summary>Puts a Preview snapshot on Program. DEV-06: the two confirmations (a device cast is
@@ -1110,7 +1089,7 @@ public sealed class MainWindow : GradientForm
     /// <summary>急停 from outside the window (HTTP 外控): the same as 「■ 停止输出」.</summary>
     internal void EmergencyStop() => StopProgramOutput();
 
-    /// <summary>DEV-18: FTB — the single choke point (dock 黑场 button + Ctrl+B). Only while local
+    /// <summary>DEV-18: FTB — the single choke point (title-bar 黑场 button + Ctrl+B). Only while local
     /// media is on air: a device cast owns the program picture, and with nothing on air there
     /// is nothing to black out. Never a global hotkey, never a stop: the output stays
     /// connected, and F12 still stops at once (StopProgramOutput resets the controller first).</summary>
@@ -1118,6 +1097,9 @@ public sealed class MainWindow : GradientForm
     {
         if (_stateMachine.State != OutputState.Active || _stateMachine.Source != ProgramSource.LocalMedia || _playback == null) return;
         _ftbController.Toggle();
+        // The title-bar button has no 200 ms tick behind it (the dock's did): refresh its
+        // checked look here, at the toggle itself.
+        UpdateStatusLabel();
     }
 
     private void StopProgramOutput()
@@ -1177,7 +1159,8 @@ public sealed class MainWindow : GradientForm
             || (keyData & Keys.KeyCode) == Keys.Enter;
         if (!(typing && editingKey))
         {
-            if (keyData == settings.HotkeyFor(HotkeyAction.Take)) { TakePreviewToProgram(); return true; }
+            if (keyData == settings.HotkeyFor(HotkeyAction.Take)) { TakePreviewToProgram(fromStart: true); return true; }
+            if (keyData == settings.HotkeyFor(HotkeyAction.TakeFromCurrentPosition)) { TakePreviewToProgram(fromStart: false); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.PauseProgram)) { TogglePlayPause(); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.NextItem)) { _activitiesPanel.RunNext(); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.PreviousItem)) { _activitiesPanel.RunPrevious(); return true; }
@@ -1288,14 +1271,28 @@ public sealed class MainWindow : GradientForm
         bool active = _stateMachine.State == OutputState.Active;
         if (!active || _playback?.State is PlaybackChannelState.Playing or PlaybackChannelState.Paused)
             _programFailure = false;
+        // Failed covers a failed Program engine in any output state (the dock's old Compute
+        // mapped engine-Failed to Failed unconditionally); restricting it to Active would drop
+        // the failure text for a failed load made while output is idle.
         bool failed = _programFailure
-            || (active && _stateMachine.Source == ProgramSource.LocalMedia && _playback?.State == PlaybackChannelState.Failed);
+            || _playback?.State == PlaybackChannelState.Failed;
         _emergencyStop.Enabled = _previewDock.StopAvailable;
         _collapseStopButton.Enabled = _previewDock.StopAvailable; // DEV-22: same rule as the title-bar button
+        // The 黑场 button's gate and checked look (its dock copy is gone): FTB only while local
+        // media is on air, accent fill while black is up, plain otherwise — never red, never a
+        // stop look. Every output-state change flows through here; ToggleFadeToBlack calls this
+        // directly after toggling, and OnStateChanged refreshes after a leaving-Active reset.
+        _ftbButton.Enabled = active && _stateMachine.Source == ProgramSource.LocalMedia;
+        bool ftbOn = _ftbController.IsActive;
+        _ftbButton.BackColor = ftbOn ? ModernUi.Palette.AccentFill : ModernUi.Palette.Surface;
+        _ftbButton.ForeColor = ftbOn ? ModernUi.Palette.AccentFillForeground : ModernUi.Palette.Text;
+        // The status text is the merged single source: the dock's text (file name + 已暂停) plus
+        // the title bar's three suffixes. "仅本地预览" wins over the dock's "仅本机播放" wording.
         var (message, role) =
             failed ? ("● 大屏播放失败", UiForegroundRole.Danger)
             : active && (_playback == null || _stateMachine.Source == ProgramSource.DeviceCast) ? ("● 大屏输出中 · 设备来投", UiForegroundRole.Danger)
-            : active ? ("● 大屏输出中", UiForegroundRole.Danger)
+            : active ? ("● 大屏输出中" + (_playback?.CurrentFile is { } pf ? " · " + Path.GetFileName(pf.SourcePath) : "")
+                + (_playback?.IsPaused == true ? " · 已暂停" : ""), UiForegroundRole.Danger)
             : _playback == null ? ("○ 未连接扩展屏 · 仅本地预览", UiForegroundRole.Muted)
             : _stateMachine.CastSwitchOn ? ("○ 大屏待机", UiForegroundRole.Muted)
             : ("○ 大屏待机 · 投屏开关已关闭", UiForegroundRole.Warning);
