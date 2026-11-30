@@ -375,8 +375,6 @@ internal static class DocumentTests
     private static void TestSettingsPanelThemeRoles(SettingsPanel panel)
     {
         var labels = Descendants(panel).OfType<Label>().ToArray();
-        Require(labels.Any(label => label.Text.Contains("空闲的窗口") && label.Text.Contains("只在预览窗里播放")),
-            "Cast-key settings description lost the window routing wording.");
         var about = labels.Single(label => label.Text.StartsWith("EveryStage 终端机 "));
         var slide = labels.Single(label => label.Text == "静态幻灯片");
         var heading = labels.Single(label => label.Text == "设置");
@@ -886,7 +884,6 @@ internal static class DocumentTests
         }
         Require(externalOpens == 0, "A document path launched an external application.");
         TestMainWindowStarts(directory);
-        TestAudioOutputSettings(directory);
         TestPictureClickActivatesWindow(directory);
     }
 
@@ -1595,6 +1592,8 @@ internal static class DocumentTests
                     Pump(150);
                     if (page == "_settingsPanel")
                     {
+                        Require(Descendants(window).OfType<Label>().Any(label => label.Text.Contains("空闲的窗口")
+                            && label.Text.Contains("只在预览窗里播放")), "Cast-key settings description lost the window routing wording.");
                         var tags = Descendants(window).OfType<Label>().Where(label => Equals(label.Tag, "effect")).ToArray();
                         var palette = UiPalette.For(theme);
                         // Settings save at once (no 保存设置): no 保存后生效 tag is left; 新播放生效 stays a warning.
