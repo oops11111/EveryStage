@@ -886,6 +886,8 @@ internal static class DocumentTests
         }
         Require(externalOpens == 0, "A document path launched an external application.");
         TestMainWindowStarts(directory);
+        TestAudioOutputSettings(directory);
+        TestPictureClickActivatesWindow(directory);
     }
 
     /// <summary>OP-04/OP-09/OP-27/OP-29: the title-bar status names a failed or stalled Program
