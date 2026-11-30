@@ -375,6 +375,8 @@ internal static class DocumentTests
     private static void TestSettingsPanelThemeRoles(SettingsPanel panel)
     {
         var labels = Descendants(panel).OfType<Label>().ToArray();
+        Require(labels.Any(label => label.Text.Contains("空闲的窗口") && label.Text.Contains("只在预览窗里播放")),
+            "Cast-key settings description lost the window routing wording.");
         var about = labels.Single(label => label.Text.StartsWith("EveryStage 终端机 "));
         var slide = labels.Single(label => label.Text == "静态幻灯片");
         var heading = labels.Single(label => label.Text == "设置");
@@ -962,7 +964,8 @@ internal static class DocumentTests
     {
         string dir = Path.Combine(directory, "activate");
         Directory.CreateDirectory(dir);
-        using var dock = new SharedPreviewDock(new OutputStateMachine());
+        var roleMachine = new OutputStateMachine();
+        using var dock = new SharedPreviewDock(roleMachine);
         string imagePath = Path.Combine(dir, "activate.png");
         using (var image = new Bitmap(16, 16)) image.Save(imagePath, ImageFormat.Png);
         using var first = new PlaybackEngine(PlaybackChannel.Preview, dock.PreviewSurface, null,
@@ -989,6 +992,36 @@ internal static class DocumentTests
         onClick.Invoke(topFrame, new object[] { EventArgs.Empty });
         Require(dock.ActiveWindow == 0, "Clicking the top window's picture did not switch the active window back.");
         Require(first.State == PlaybackChannelState.Playing, "Clicking back changed the playing window's state.");
+        var roleTopCaption = DockWindowField<Label>(dock, 0, "_caption");
+        var roleBottomCaption = DockWindowField<Label>(dock, 1, "_caption");
+        var roleProbe = ThemeManager.HighContrastProbe;
+        try
+        {
+            ThemeManager.HighContrastProbe = () => false;
+            dock.ActiveWindow = 0;
+            var rolePalette = UiPalette.For(AppTheme.Dark);
+            Require(roleTopCaption.Text.StartsWith("预览窗·PVW")
+                && roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.18f)
+                && roleBottomCaption.BackColor == Color.Transparent, "Preview or idle caption role is wrong.");
+            Require(roleMachine.RequestLocalFilePlayback(), "Could not start local output for caption test.");
+            dock.SyncWindowToProgram(1);
+            Require(roleBottomCaption.Text.StartsWith("● 播出窗·PGM")
+                && roleBottomCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Danger, 0.30f),
+                "Live local program caption or tint is wrong.");
+            roleMachine.AcceptDeviceCastRequest();
+            dock.ActiveWindow = 0;
+            Require(roleBottomCaption.Text.StartsWith("● 播出窗 · 设备来投"), "Device cast caption is wrong.");
+            ThemeManager.HighContrastProbe = () => true;
+            dock.ActiveWindow = 0;
+            Require(roleTopCaption.BackColor == Color.Transparent && roleBottomCaption.BackColor == Color.Transparent,
+                "High contrast captions retained a tint.");
+            ThemeManager.HighContrastProbe = () => false;
+            roleMachine.Disconnect();
+            dock.ActiveWindow = 0;
+            Require(roleBottomCaption.BackColor == Color.Transparent, "Stopped output retained its program tint.");
+            dock.ReleaseProgramWindow();
+        }
+        finally { ThemeManager.HighContrastProbe = roleProbe; }
         // A window following the big screen refuses activation, like the caption click does.
         dock.SyncWindowToProgram(1);
         onClick.Invoke(bottomFrame, new object[] { EventArgs.Empty });
@@ -1535,6 +1568,9 @@ internal static class DocumentTests
                 "A file dropped on the following window did not preview in the other window.");
             Require(redirectDock.ProgramWindow == 1 && !ReferenceEquals(redirectBottom.CurrentFile, redirectDropped),
                 "A drop on the following window disturbed the mirror.");
+            Require(((ToastStack)type.GetField("_toastStack", flags)!.GetValue(window)!).Notices
+                .Any(notice => notice.Message == "播出窗不动，已在预览窗预览。"),
+                "Redirecting a drop did not show the expected notice.");
             redirectDock.ReleaseProgramWindow();
             redirectTop.Stop();
             redirectBottom.Stop();
