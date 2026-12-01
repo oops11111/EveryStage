@@ -1010,14 +1010,14 @@ internal static class DocumentTests
             dock.ActiveWindow = 0;
             var rolePalette = UiPalette.For(AppTheme.Dark);
             CheckCaptionRole(roleTopCaption.Text.StartsWith("预览窗·PVW"), "Preview caption");
-            CheckCaptionRole(roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.18f), "Preview tint at 0.18");
+            CheckCaptionRole(roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.30f), "Preview tint at 0.30");
             CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Idle caption has no tint");
             dock.SyncWindowToProgram(1);
             CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Following without live output has no tint");
             Require(roleMachine.RequestLocalFilePlayback(), "Could not start local output for caption test.");
             dock.SyncWindowToProgram(1);
             CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗·PGM"), "Live local program caption");
-            CheckCaptionRole(roleBottomCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Danger, 0.30f), "Live program tint at 0.30");
+            CheckCaptionRole(roleBottomCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Danger, 0.42f), "Live program tint at 0.42");
             roleMachine.AcceptDeviceCastRequest();
             dock.ActiveWindow = 0;
             CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗 · 设备来投"), "Device cast caption");
@@ -1319,20 +1319,20 @@ internal static class DocumentTests
         takeRoleSecond.RequestPlay(takeRoleFileTwo);
         Require(WaitFor(() => takeRoleFirst.State == PlaybackChannelState.Playing && takeRoleSecond.State == PlaybackChannelState.Playing, 5000),
             "Take role fixtures did not start.");
-        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.18f), "Top preview tint before Take");
-        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.18f), "Bottom preview tint before Take");
+        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.30f), "Top preview tint before Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.30f), "Bottom preview tint before Take");
         statusDock.ActiveWindow = 0;
         takeRoleMethod.Invoke(window, new object[] { true });
         Require(WaitFor(() => statusDock.ProgramWindow == 0 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
             "First Take did not make the top window follow Program.");
-        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.30f), "Top program tint after first Take");
-        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.18f), "Bottom preview tint after first Take");
+        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.42f), "Top program tint after first Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.30f), "Bottom preview tint after first Take");
         statusDock.ActiveWindow = 1;
         takeRoleMethod.Invoke(window, new object[] { true });
         Require(WaitFor(() => statusDock.ProgramWindow == 1 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
             "Second Take did not move the Program role to the bottom window.");
         CheckTakeTint(0, Color.Transparent, "Released idle top tint after second Take");
-        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.30f), "Bottom program tint after second Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.42f), "Bottom program tint after second Take");
         Require(DockWindowField<Label>(statusDock, 1, "_caption").Text.StartsWith("● 播出窗·PGM")
             && !DockWindowField<Label>(statusDock, 0, "_caption").Text.StartsWith("● 播出窗"),
             "Take did not move the Program caption to the newly following window.");
