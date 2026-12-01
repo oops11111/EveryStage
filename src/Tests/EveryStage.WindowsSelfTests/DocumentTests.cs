@@ -1297,6 +1297,28 @@ internal static class DocumentTests
             ThemeManager.HighContrastProbe = savedProbe;
             typeof(MainWindow).GetMethod("ApplyTheme", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, new object[] { AppTheme.Dark });
         }
+        var takeRoleFirst = (PlaybackEngine)typeof(MainWindow).GetField("_preview", mainWindowFlags)!.GetValue(window)!;
+        var takeRoleSecond = (PlaybackEngine)typeof(MainWindow).GetField("_preview2", mainWindowFlags)!.GetValue(window)!;
+        var takeRoleFileOne = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
+        var takeRoleFileTwo = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
+        var takeRoleMethod = typeof(MainWindow).GetMethod("TakePreviewToProgram", mainWindowFlags)!;
+        statusDock.ReleaseProgramWindow();
+        takeRoleFirst.RequestPlay(takeRoleFileOne);
+        takeRoleSecond.RequestPlay(takeRoleFileTwo);
+        Require(WaitFor(() => takeRoleFirst.State == PlaybackChannelState.Playing && takeRoleSecond.State == PlaybackChannelState.Playing, 5000),
+            "Take role fixtures did not start.");
+        statusDock.ActiveWindow = 0;
+        takeRoleMethod.Invoke(window, new object[] { true });
+        Require(WaitFor(() => statusDock.ProgramWindow == 0 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
+            "First Take did not make the top window follow Program.");
+        statusDock.ActiveWindow = 1;
+        takeRoleMethod.Invoke(window, new object[] { true });
+        Require(WaitFor(() => statusDock.ProgramWindow == 1 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
+            "Second Take did not move the Program role to the bottom window.");
+        Require(DockWindowField<Label>(statusDock, 1, "_caption").Text.StartsWith("● 播出窗·PGM")
+            && !DockWindowField<Label>(statusDock, 0, "_caption").Text.StartsWith("● 播出窗"),
+            "Take did not move the Program caption to the newly following window.");
+        Console.WriteLine("PASS: successive Takes move the Program caption to the newly following window");
         outputState.Disconnect();
         window.Close();
         Console.WriteLine("PASS: main window starts, lays out and closes with the document controls");
