@@ -994,30 +994,35 @@ internal static class DocumentTests
         var roleTopCaption = DockWindowField<Label>(dock, 0, "_caption");
         var roleBottomCaption = DockWindowField<Label>(dock, 1, "_caption");
         var roleProbe = ThemeManager.HighContrastProbe;
+        var roleFailures = new List<string>();
+        void CheckCaptionRole(bool condition, string description)
+        {
+            Console.WriteLine($"{(condition ? "PASS" : "FAIL")}: {description}");
+            if (!condition) roleFailures.Add(description);
+        }
         try
         {
             ThemeManager.HighContrastProbe = () => false;
             dock.ActiveWindow = 0;
             var rolePalette = UiPalette.For(AppTheme.Dark);
-            Require(roleTopCaption.Text.StartsWith("预览窗·PVW")
-                && roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.18f)
-                && roleBottomCaption.BackColor == Color.Transparent, "Preview or idle caption role is wrong.");
+            CheckCaptionRole(roleTopCaption.Text.StartsWith("预览窗·PVW"), "Preview caption");
+            CheckCaptionRole(roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.18f), "Preview tint at 0.18");
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Idle caption has no tint");
             Require(roleMachine.RequestLocalFilePlayback(), "Could not start local output for caption test.");
             dock.SyncWindowToProgram(1);
-            Require(roleBottomCaption.Text.StartsWith("● 播出窗·PGM")
-                && roleBottomCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Danger, 0.30f),
-                "Live local program caption or tint is wrong.");
+            CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗·PGM"), "Live local program caption");
+            CheckCaptionRole(roleBottomCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Danger, 0.30f), "Live program tint at 0.30");
             roleMachine.AcceptDeviceCastRequest();
             dock.ActiveWindow = 0;
-            Require(roleBottomCaption.Text.StartsWith("● 播出窗 · 设备来投"), "Device cast caption is wrong.");
+            CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗 · 设备来投"), "Device cast caption");
             ThemeManager.HighContrastProbe = () => true;
             dock.ActiveWindow = 0;
-            Require(roleTopCaption.BackColor == Color.Transparent && roleBottomCaption.BackColor == Color.Transparent,
-                "High contrast captions retained a tint.");
+            CheckCaptionRole(roleTopCaption.BackColor == Color.Transparent, "High contrast preview has no tint");
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "High contrast program has no tint");
             ThemeManager.HighContrastProbe = () => false;
             roleMachine.Disconnect();
             dock.ActiveWindow = 0;
-            Require(roleBottomCaption.BackColor == Color.Transparent, "Stopped output retained its program tint.");
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Stopped output has no program tint");
             dock.ReleaseProgramWindow();
         }
         finally { ThemeManager.HighContrastProbe = roleProbe; }
@@ -1026,6 +1031,7 @@ internal static class DocumentTests
         onClick.Invoke(bottomFrame, new object[] { EventArgs.Empty });
         Require(dock.ActiveWindow == 0, "Clicking the picture of the window following the big screen switched the active window.");
         Require(first.State == PlaybackChannelState.Playing, "Clicking the following window's picture changed playback.");
+        Require(roleFailures.Count == 0, "Caption role failures: " + string.Join(", ", roleFailures));
         Console.WriteLine("PASS: clicking a window's picture only switches the active window; playback is untouched");
     }
 
