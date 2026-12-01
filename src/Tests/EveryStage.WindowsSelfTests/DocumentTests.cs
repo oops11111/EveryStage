@@ -1083,6 +1083,59 @@ internal static class DocumentTests
             "Failed output generated a success notification.");
         var statusDock = (SharedPreviewDock)typeof(MainWindow).GetField("_previewDock", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
         var mainWindowFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var pr18Ftb = (Button)typeof(MainWindow).GetField("_ftbButton", mainWindowFlags)!.GetValue(window)!;
+        var pr18Probe = ThemeManager.HighContrastProbe;
+        try
+        {
+            ThemeManager.HighContrastProbe = () => false;
+            statusDock.RefreshTheme();
+            var pr18Palette = UiPalette.For(AppTheme.Dark);
+            Require(statusDock.BackColor == ModernUi.Mix(pr18Palette.Rail, Color.Black, 0.4f), "Dock rail is not darkened.");
+            ThemeManager.HighContrastProbe = () => true;
+            statusDock.RefreshTheme();
+            Require(statusDock.BackColor == UiPalette.For(AppTheme.Dark).Rail, "High contrast dock rail changed.");
+        }
+        finally { ThemeManager.HighContrastProbe = pr18Probe; statusDock.RefreshTheme(); }
+        Require(Hotkeys.Defaults[HotkeyAction.TakeFromCurrentPosition] == Keys.None
+            && Hotkeys.Format(Keys.None) == "未设置"
+            && Hotkeys.Label(HotkeyAction.TakeFromCurrentPosition) == "从当前位置播放（投到大屏）",
+            "Current-position Take hotkey default or label is wrong.");
+        var pr18ResetStore = new SettingsStore(Path.Combine(dir, "hotkey-reset.json"));
+        var pr18Seed = pr18ResetStore.Current.Clone();
+        pr18Seed.Hotkeys[HotkeyAction.TakeFromCurrentPosition] = (int)Keys.F9;
+        pr18Seed.Hotkeys[HotkeyAction.Take] = (int)Keys.F8;
+        pr18ResetStore.Save(pr18Seed);
+        using (var pr18ResetPanel = new SettingsPanel(pr18ResetStore, new EveryStage.Discovery.DeviceIdentity { DeviceId = Guid.NewGuid(), DeviceName = "测试" }))
+        {
+            int pr18Notices = 0;
+            pr18ResetPanel.ShowToast = (_, _, _) => { pr18Notices++; return null; };
+            var pr18ResetButtons = (Dictionary<HotkeyAction, HotkeyCaptureButton>)typeof(SettingsPanel).GetField("_hotkeyButtons", mainWindowFlags)!.GetValue(pr18ResetPanel)!;
+            foreach (var pr18ResetAction in new[] { HotkeyAction.TakeFromCurrentPosition, HotkeyAction.Take })
+            {
+                var pr18ResetButton = pr18ResetButtons[pr18ResetAction].Parent!.Controls.OfType<Button>().Single(button => button.Text == "恢复默认");
+                typeof(Control).GetMethod("OnClick", mainWindowFlags)!.Invoke(pr18ResetButton, new object[] { EventArgs.Empty });
+                Require(pr18ResetStore.Current.HotkeyFor(pr18ResetAction) == Hotkeys.Defaults[pr18ResetAction],
+                    $"Reset failed for {pr18ResetAction}.");
+            }
+            Require(pr18Notices == 0, "Resetting default hotkeys showed a warning.");
+        }
+        Require(typeof(SharedPreviewDock).GetField("_fadeButton", mainWindowFlags) == null
+            && typeof(SharedPreviewDock).GetField("_swapButton", mainWindowFlags) == null
+            && typeof(SharedPreviewDock).GetField("_status", mainWindowFlags) == null
+            && typeof(SharedPreviewDock).GetField("_stopOutputButton", mainWindowFlags) == null
+            && typeof(SharedPreviewDock).GetField("_ftbButton", mainWindowFlags) == null
+            && typeof(SharedPreviewDock).GetEvent("FadeToBlackRequested") == null
+            && typeof(SharedPreviewDock).GetProperty("FadeToBlackActive") == null,
+            "Removed dock controls or members remain present.");
+        Require(typeof(SharedPreviewDock).GetEvent("TakeRequested")?.EventHandlerType == typeof(Action),
+            "TakeRequested is not a parameterless Action.");
+        Require(((Button)typeof(SharedPreviewDock).GetField("_presenterButton", mainWindowFlags)!.GetValue(statusDock)!).Text == "演讲者视图"
+            && ((Button)typeof(SharedPreviewDock).GetField("_collapseButton", mainWindowFlags)!.GetValue(statusDock)!).Text == "收起 ›",
+            "Dock header actions are missing.");
+        Require(((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!) is { Text: "切换 ↓", AccessibleName: "切换到大屏" },
+            "Take button label or accessible name is wrong.");
+        Require(pr18Ftb is { Text: "黑场", AccessibleName: "黑场（FTB）" },
+            "Title-bar FTB label or accessible name is wrong.");
         // The big-screen status lives in the title bar now (the dock's label is gone): the same
         // danger-role checks run against MainWindow's label, refreshed via UpdateStatusLabel.
         var titleStatusLabel = (Label)typeof(MainWindow).GetField("_statusLabel", mainWindowFlags)!.GetValue(window)!;
@@ -1095,6 +1148,18 @@ internal static class DocumentTests
         var readyFile = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
         feedbackProgram.RequestPlay(readyFile);
         Require(WaitFor(() => ReferenceEquals(lastFeedback.GetValue(window), readyFile), 3000), "Ready Program output did not generate feedback.");
+        Require(pr18Ftb.Enabled, "FTB was disabled during active local output.");
+        Require(pr18Ftb.BackColor == ModernUi.Palette.Surface && pr18Ftb.ForeColor == ModernUi.Palette.Text,
+            "Inactive FTB button did not use plain colours.");
+        feedbackProgram.Pause();
+        typeof(MainWindow).GetMethod("UpdateStatusLabel", mainWindowFlags)!.Invoke(window, null);
+        Require(titleStatusLabel.Text.Contains(Path.GetFileName(readyImage)) && titleStatusLabel.Text.Contains(" · 已暂停"),
+            "Paused output status omitted the file name or pause suffix.");
+        feedbackProgram.Resume();
+        typeof(MainWindow).GetMethod("ToggleFadeToBlack", mainWindowFlags)!.Invoke(window, null);
+        Require(pr18Ftb.BackColor == ModernUi.Palette.AccentFill && pr18Ftb.ForeColor == ModernUi.Palette.AccentFillForeground,
+            "Active FTB button did not use checked colours.");
+        typeof(MainWindow).GetMethod("ToggleFadeToBlack", mainWindowFlags)!.Invoke(window, null);
         typeof(MainWindow).GetMethod("UpdateStatusLabel", mainWindowFlags)!.Invoke(window, null);
         titleStatusLabel.ForeColor = Color.Magenta;
         Require(ModernUi.ApplyForegroundRole(titleStatusLabel, UiPalette.For(AppTheme.Dark))
@@ -1108,10 +1173,18 @@ internal static class DocumentTests
         WriteColoredPdf(progressPdf, 3);
         var progressFile = new MediaFile { SourcePath = progressPdf, Kind = MediaKind.Document };
         var previewEngine = (PlaybackEngine)typeof(MainWindow).GetField("_preview", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+        Require(!((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!).Enabled,
+            "Take was enabled for idle preview.");
         var errorCard = DockWindowField<Control>(statusDock, 0, "_error");
         int ownerThread = Environment.CurrentManagedThreadId, failedThread = -1, playingThread = -1;
+        bool pr18LoadingSeen = false, pr18LoadingDisabled = false;
         previewEngine.StateChanged += state =>
         {
+            if (state == PlaybackChannelState.Loading)
+            {
+                pr18LoadingSeen = true;
+                pr18LoadingDisabled = !((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!).Enabled;
+            }
             if (state == PlaybackChannelState.Failed) failedThread = Environment.CurrentManagedThreadId;
             if (state == PlaybackChannelState.Playing) playingThread = Environment.CurrentManagedThreadId;
         };
@@ -1124,6 +1197,19 @@ internal static class DocumentTests
         finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
         Require(WaitFor(() => previewEngine.State == PlaybackChannelState.Playing, 5000) && playingThread == ownerThread,
             "Image completion did not return to the UI thread without a synchronization context.");
+        Require(pr18LoadingSeen && pr18LoadingDisabled, "Take was enabled during preview loading.");
+        statusDock.ActiveWindow = 0;
+        Require(((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!).Enabled,
+            "Take was disabled for a playing local preview with Program attached.");
+        statusDock.AttachProgram(null);
+        Require(!((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!).Enabled,
+            "Take was enabled without Program attached.");
+        statusDock.AttachProgram(feedbackProgram);
+        statusDock.SyncWindowToProgram(0);
+        statusDock.ActiveWindow = 0;
+        Require(!((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!).Enabled,
+            "Take was enabled for the following window.");
+        statusDock.ReleaseProgramWindow();
         try
         {
             SynchronizationContext.SetSynchronizationContext(null);
@@ -1143,6 +1229,8 @@ internal static class DocumentTests
         finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
         Require(WaitFor(() => previewEngine.State == PlaybackChannelState.Failed && errorCard.Parent == statusDock.PreviewSurface, 5000)
             && failedThread == ownerThread, "Image failure or the error card did not return to the UI thread.");
+        Require(!((Button)typeof(SharedPreviewDock).GetField("_takeButton", mainWindowFlags)!.GetValue(statusDock)!).Enabled,
+            "Take was enabled for failed preview.");
         Require(errorCard.Parent == statusDock.PreviewSurface,
             $"Failed preview did not show the error card (state={previewEngine.State}, error={previewEngine.LastError != null}, parent={errorCard.Parent?.GetType().Name ?? "null"}).");
         statusDock.PreviewSurface.Controls.Remove(errorCard);
@@ -1201,6 +1289,46 @@ internal static class DocumentTests
         Require(FilesPanel.CardPlaybackProgress(progressFile, previewEngine) == null, "Stopped playback retained file card progress.");
         Require(activityHost.ProgressFor(progressFile) == null, "Stopped playback retained activity row progress.");
         Console.WriteLine("PASS: file and activity progress track real PDF pages, item identity and stop");
+        var pr18KeyStore = (SettingsStore)typeof(MainWindow).GetField("_settingsStore", mainWindowFlags)!.GetValue(window)!;
+        var pr18OriginalSettings = pr18KeyStore.Current.Clone();
+        var pr18KeySettings = pr18OriginalSettings.Clone();
+        pr18KeySettings.Hotkeys[HotkeyAction.TakeFromCurrentPosition] = (int)(Keys.Control | Keys.F9);
+        pr18KeyStore.Save(pr18KeySettings);
+        try
+        {
+            var pr18KeyCommand = typeof(MainWindow).GetMethod("ProcessCmdKey", mainWindowFlags)!;
+            previewEngine.RequestPlay(progressFile);
+            Require(WaitFor(() => previewEngine.State == PlaybackChannelState.Playing && previewEngine.PdfView != null, 10000), "Take PDF preview did not start.");
+            previewEngine.PdfView!.GoToPage(2);
+            previewEngine.Pause();
+            statusDock.ActiveWindow = 0;
+            object[] pr18Message = { new Message(), Hotkeys.Defaults[HotkeyAction.Take] };
+            Require((bool)pr18KeyCommand.Invoke(window, pr18Message)!, "Take hotkey was not handled.");
+            Require(WaitFor(() => feedbackProgram.State == PlaybackChannelState.Playing && feedbackProgram.PdfView != null, 10000)
+                && feedbackProgram.PdfView!.CurrentPage == 1 && !feedbackProgram.IsPaused && feedbackProgram.PendingTransition == null,
+                "Take from start did not reset the page and pause state or retained a transition override.");
+            feedbackProgram.Stop();
+            statusDock.ReleaseProgramWindow();
+            previewEngine.RequestPlay(progressFile);
+            Require(WaitFor(() => previewEngine.State == PlaybackChannelState.Playing && previewEngine.PdfView != null, 10000), "Current-position PDF preview did not start.");
+            previewEngine.PdfView!.GoToPage(2);
+            previewEngine.Pause();
+            statusDock.ActiveWindow = 0;
+            pr18Message = new object[] { new Message(), Keys.Control | Keys.F9 };
+            Require((bool)pr18KeyCommand.Invoke(window, pr18Message)!, "Current-position Take hotkey was not handled.");
+            Require(WaitFor(() => feedbackProgram.State == PlaybackChannelState.Paused && feedbackProgram.PdfView != null, 10000)
+                && feedbackProgram.PdfView!.CurrentPage == 2 && feedbackProgram.PendingTransition == null,
+                "Current-position Take did not preserve the preview page and pause state.");
+            feedbackProgram.Stop();
+            previewEngine.Stop();
+            statusDock.ReleaseProgramWindow();
+        }
+        finally { pr18KeyStore.Save(pr18OriginalSettings); }
+        outputState.Disconnect();
+        Require(!pr18Ftb.Enabled, "FTB was enabled while output was idle.");
+        outputState.AcceptDeviceCastRequest();
+        Require(!pr18Ftb.Enabled, "FTB was enabled during device cast output.");
+        outputState.Disconnect();
         CaptureMainWindow(window, dir);
         CapturePresenterWindow();
         var savedProbe = ThemeManager.HighContrastProbe;
@@ -1557,6 +1685,17 @@ internal static class DocumentTests
                     Pump(150);
                     if (page == "_settingsPanel")
                     {
+                        Require(Descendants(window).OfType<Label>().Any(label => label.Text == "把活动窗口的内容从头投到大屏（位置归零，演示文稿从起始页开始）。")
+                            && Descendants(window).OfType<Label>().Any(label => label.Text == "把活动窗口的内容从当前预览位置投到大屏。默认不绑定键，在此设置。"),
+                            "Take hotkey descriptions are missing.");
+                        Require(!Descendants(window).OfType<Label>().Any(label => label.Text.Contains("把预览中的内容（含播放位置）投到大屏")),
+                            "Obsolete Take hotkey description remains.");
+                        var pr18Settings = type.GetField("_settingsPanel", flags)!.GetValue(window)!;
+                        var pr18Duration = (NumericUpDown)typeof(SettingsPanel).GetField("_transitionMilliseconds", flags)!.GetValue(pr18Settings)!;
+                        Require(((ComboBox)typeof(SettingsPanel).GetField("_transitionComboBox", flags)!.GetValue(pr18Settings)!).Items.Count == 3,
+                            "Transition selector is missing its choices.");
+                        Require(pr18Duration.Minimum == 100 && pr18Duration.Maximum == 3000 && pr18Duration.Value == 800,
+                            "Transition duration range or default is wrong.");
                         var tags = Descendants(window).OfType<Label>().Where(label => Equals(label.Tag, "effect")).ToArray();
                         var palette = UiPalette.For(theme);
                         // Settings save at once (no 保存设置): no 保存后生效 tag is left; 新播放生效 stays a warning.
