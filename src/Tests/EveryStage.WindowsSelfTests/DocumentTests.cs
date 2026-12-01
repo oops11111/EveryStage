@@ -1151,7 +1151,12 @@ internal static class DocumentTests
         Require(pr18Ftb.Enabled, "FTB was disabled during active local output.");
         Require(pr18Ftb.BackColor == ModernUi.Palette.Surface && pr18Ftb.ForeColor == ModernUi.Palette.Text,
             "Inactive FTB button did not use plain colours.");
+        var pr18PausableFile = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image, StayDuration = TimeSpan.FromSeconds(60) };
+        feedbackProgram.RequestPlay(pr18PausableFile);
+        Require(WaitFor(() => ReferenceEquals(feedbackProgram.CurrentFile, pr18PausableFile) && feedbackProgram.CanPause, 5000),
+            "Timed image did not become pausable.");
         feedbackProgram.Pause();
+        Require(feedbackProgram.IsPaused, "Timed image did not pause.");
         typeof(MainWindow).GetMethod("UpdateStatusLabel", mainWindowFlags)!.Invoke(window, null);
         Require(titleStatusLabel.Text.Contains(Path.GetFileName(readyImage)) && titleStatusLabel.Text.Contains(" · 已暂停"),
             "Paused output status omitted the file name or pause suffix.");
@@ -1289,6 +1294,7 @@ internal static class DocumentTests
         Require(FilesPanel.CardPlaybackProgress(progressFile, previewEngine) == null, "Stopped playback retained file card progress.");
         Require(activityHost.ProgressFor(progressFile) == null, "Stopped playback retained activity row progress.");
         Console.WriteLine("PASS: file and activity progress track real PDF pages, item identity and stop");
+        var pr18TakePdf = new MediaFile { SourcePath = progressPdf, Kind = MediaKind.Document, StayDuration = TimeSpan.FromSeconds(60) };
         var pr18KeyStore = (SettingsStore)typeof(MainWindow).GetField("_settingsStore", mainWindowFlags)!.GetValue(window)!;
         var pr18OriginalSettings = pr18KeyStore.Current.Clone();
         var pr18KeySettings = pr18OriginalSettings.Clone();
@@ -1297,10 +1303,11 @@ internal static class DocumentTests
         try
         {
             var pr18KeyCommand = typeof(MainWindow).GetMethod("ProcessCmdKey", mainWindowFlags)!;
-            previewEngine.RequestPlay(progressFile);
-            Require(WaitFor(() => previewEngine.State == PlaybackChannelState.Playing && previewEngine.PdfView != null, 10000), "Take PDF preview did not start.");
+            previewEngine.RequestPlay(pr18TakePdf);
+            Require(WaitFor(() => previewEngine.CanPause && previewEngine.PdfView != null, 10000), "Take PDF preview did not become pausable.");
             previewEngine.PdfView!.GoToPage(2);
             previewEngine.Pause();
+            Require(previewEngine.IsPaused, "Take PDF preview did not pause.");
             statusDock.ActiveWindow = 0;
             object[] pr18Message = { new Message(), Hotkeys.Defaults[HotkeyAction.Take] };
             Require((bool)pr18KeyCommand.Invoke(window, pr18Message)!, "Take hotkey was not handled.");
@@ -1309,10 +1316,11 @@ internal static class DocumentTests
                 "Take from start did not reset the page and pause state or retained a transition override.");
             feedbackProgram.Stop();
             statusDock.ReleaseProgramWindow();
-            previewEngine.RequestPlay(progressFile);
-            Require(WaitFor(() => previewEngine.State == PlaybackChannelState.Playing && previewEngine.PdfView != null, 10000), "Current-position PDF preview did not start.");
+            previewEngine.RequestPlay(pr18TakePdf);
+            Require(WaitFor(() => previewEngine.CanPause && previewEngine.PdfView != null, 10000), "Current-position PDF preview did not become pausable.");
             previewEngine.PdfView!.GoToPage(2);
             previewEngine.Pause();
+            Require(previewEngine.IsPaused, "Current-position PDF preview did not pause.");
             statusDock.ActiveWindow = 0;
             pr18Message = new object[] { new Message(), Keys.Control | Keys.F9 };
             Require((bool)pr18KeyCommand.Invoke(window, pr18Message)!, "Current-position Take hotkey was not handled.");
