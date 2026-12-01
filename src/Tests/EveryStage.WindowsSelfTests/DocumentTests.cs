@@ -1008,6 +1008,8 @@ internal static class DocumentTests
             CheckCaptionRole(roleTopCaption.Text.StartsWith("预览窗·PVW"), "Preview caption");
             CheckCaptionRole(roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.18f), "Preview tint at 0.18");
             CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Idle caption has no tint");
+            dock.SyncWindowToProgram(1);
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Following without live output has no tint");
             Require(roleMachine.RequestLocalFilePlayback(), "Could not start local output for caption test.");
             dock.SyncWindowToProgram(1);
             CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗·PGM"), "Live local program caption");
@@ -1031,6 +1033,11 @@ internal static class DocumentTests
         onClick.Invoke(bottomFrame, new object[] { EventArgs.Empty });
         Require(dock.ActiveWindow == 0, "Clicking the picture of the window following the big screen switched the active window.");
         Require(first.State == PlaybackChannelState.Playing, "Clicking the following window's picture changed playback.");
+        first.RequestPlay(new MediaFile { SourcePath = Path.Combine(dir, "missing-role.png"), Kind = MediaKind.Image });
+        Require(WaitFor(() => first.State == PlaybackChannelState.Failed, 5000), "Missing preview fixture did not fail.");
+        dock.ActiveWindow = 0;
+        CheckCaptionRole(roleTopCaption.Text.StartsWith("预览窗·PVW") && roleTopCaption.Text.Contains("播放失败"), "Failed preview caption");
+        CheckCaptionRole(roleTopCaption.BackColor == Color.Transparent, "Failed preview has no tint");
         Require(roleFailures.Count == 0, "Caption role failures: " + string.Join(", ", roleFailures));
         Console.WriteLine("PASS: clicking a window's picture only switches the active window; playback is untouched");
     }
