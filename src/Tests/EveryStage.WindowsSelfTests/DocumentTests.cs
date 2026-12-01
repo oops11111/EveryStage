@@ -883,7 +883,12 @@ internal static class DocumentTests
             ExternalOpener.TestHook = null;
         }
         Require(externalOpens == 0, "A document path launched an external application.");
-        TestMainWindowStarts(directory);
+        var roleTestFailures = new List<Exception>();
+        try { TestMainWindowStarts(directory); }
+        catch (Exception ex) { roleTestFailures.Add(ex); Console.WriteLine("FAIL: main window tests: " + ex); }
+        try { TestPictureClickActivatesWindow(directory); }
+        catch (Exception ex) { roleTestFailures.Add(ex); Console.WriteLine("FAIL: monitor role tests: " + ex); }
+        if (roleTestFailures.Count > 0) throw new AggregateException("Window tests failed.", roleTestFailures);
     }
 
     /// <summary>OP-04/OP-09/OP-27/OP-29: the title-bar status names a failed or stalled Program
@@ -962,7 +967,8 @@ internal static class DocumentTests
     {
         string dir = Path.Combine(directory, "activate");
         Directory.CreateDirectory(dir);
-        using var dock = new SharedPreviewDock(new OutputStateMachine());
+        var roleMachine = new OutputStateMachine();
+        using var dock = new SharedPreviewDock(roleMachine);
         string imagePath = Path.Combine(dir, "activate.png");
         using (var image = new Bitmap(16, 16)) image.Save(imagePath, ImageFormat.Png);
         using var first = new PlaybackEngine(PlaybackChannel.Preview, dock.PreviewSurface, null,
@@ -989,11 +995,54 @@ internal static class DocumentTests
         onClick.Invoke(topFrame, new object[] { EventArgs.Empty });
         Require(dock.ActiveWindow == 0, "Clicking the top window's picture did not switch the active window back.");
         Require(first.State == PlaybackChannelState.Playing, "Clicking back changed the playing window's state.");
+        var roleTopCaption = DockWindowField<Label>(dock, 0, "_caption");
+        var roleBottomCaption = DockWindowField<Label>(dock, 1, "_caption");
+        var roleProbe = ThemeManager.HighContrastProbe;
+        var roleFailures = new List<string>();
+        void CheckCaptionRole(bool condition, string description)
+        {
+            Console.WriteLine($"{(condition ? "PASS" : "FAIL")}: {description}");
+            if (!condition) roleFailures.Add(description);
+        }
+        try
+        {
+            ThemeManager.HighContrastProbe = () => false;
+            dock.ActiveWindow = 0;
+            var rolePalette = UiPalette.For(AppTheme.Dark);
+            CheckCaptionRole(roleTopCaption.Text.StartsWith("预览窗·PVW"), "Preview caption");
+            CheckCaptionRole(roleTopCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Preview, 0.30f), "Preview tint at 0.30");
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Idle caption has no tint");
+            dock.SyncWindowToProgram(1);
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Following without live output has no tint");
+            Require(roleMachine.RequestLocalFilePlayback(), "Could not start local output for caption test.");
+            dock.SyncWindowToProgram(1);
+            CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗·PGM"), "Live local program caption");
+            CheckCaptionRole(roleBottomCaption.BackColor == ModernUi.Mix(rolePalette.SurfaceRaised, rolePalette.Danger, 0.42f), "Live program tint at 0.42");
+            roleMachine.AcceptDeviceCastRequest();
+            dock.ActiveWindow = 0;
+            CheckCaptionRole(roleBottomCaption.Text.StartsWith("● 播出窗 · 设备来投"), "Device cast caption");
+            ThemeManager.HighContrastProbe = () => true;
+            dock.ActiveWindow = 0;
+            CheckCaptionRole(roleTopCaption.BackColor == Color.Transparent, "High contrast preview has no tint");
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "High contrast program has no tint");
+            ThemeManager.HighContrastProbe = () => false;
+            roleMachine.Disconnect();
+            dock.ActiveWindow = 0;
+            CheckCaptionRole(roleBottomCaption.BackColor == Color.Transparent, "Stopped output has no program tint");
+            dock.ReleaseProgramWindow();
+        }
+        finally { ThemeManager.HighContrastProbe = roleProbe; }
         // A window following the big screen refuses activation, like the caption click does.
         dock.SyncWindowToProgram(1);
         onClick.Invoke(bottomFrame, new object[] { EventArgs.Empty });
         Require(dock.ActiveWindow == 0, "Clicking the picture of the window following the big screen switched the active window.");
         Require(first.State == PlaybackChannelState.Playing, "Clicking the following window's picture changed playback.");
+        first.RequestPlay(new MediaFile { SourcePath = Path.Combine(dir, "missing-role.png"), Kind = MediaKind.Image });
+        Require(WaitFor(() => first.State == PlaybackChannelState.Failed, 5000), "Missing preview fixture did not fail.");
+        dock.ActiveWindow = 0;
+        CheckCaptionRole(roleTopCaption.Text.StartsWith("预览窗·PVW") && roleTopCaption.Text.Contains("播放失败"), "Failed preview caption");
+        CheckCaptionRole(roleTopCaption.BackColor == Color.Transparent, "Failed preview has no tint");
+        Require(roleFailures.Count == 0, "Caption role failures: " + string.Join(", ", roleFailures));
         Console.WriteLine("PASS: clicking a window's picture only switches the active window; playback is untouched");
     }
 
@@ -1252,6 +1301,42 @@ internal static class DocumentTests
             ThemeManager.HighContrastProbe = savedProbe;
             typeof(MainWindow).GetMethod("ApplyTheme", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, new object[] { AppTheme.Dark });
         }
+        var takeRoleFirst = (PlaybackEngine)typeof(MainWindow).GetField("_preview", mainWindowFlags)!.GetValue(window)!;
+        var takeRoleSecond = (PlaybackEngine)typeof(MainWindow).GetField("_preview2", mainWindowFlags)!.GetValue(window)!;
+        var takeRoleFileOne = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
+        var takeRoleFileTwo = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
+        var takeRoleMethod = typeof(MainWindow).GetMethod("TakePreviewToProgram", mainWindowFlags)!;
+        var takeRoleChecks = new List<string>();
+        var takeRolePalette = UiPalette.For(AppTheme.Dark);
+        void CheckTakeTint(int index, Color expected, string description)
+        {
+            bool matches = DockWindowField<Label>(statusDock, index, "_caption").BackColor == expected;
+            Console.WriteLine($"{(matches ? "PASS" : "FAIL")}: {description}");
+            if (!matches) takeRoleChecks.Add(description);
+        }
+        statusDock.ReleaseProgramWindow();
+        takeRoleFirst.RequestPlay(takeRoleFileOne);
+        takeRoleSecond.RequestPlay(takeRoleFileTwo);
+        Require(WaitFor(() => takeRoleFirst.State == PlaybackChannelState.Playing && takeRoleSecond.State == PlaybackChannelState.Playing, 5000),
+            "Take role fixtures did not start.");
+        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.30f), "Top preview tint before Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.30f), "Bottom preview tint before Take");
+        statusDock.ActiveWindow = 0;
+        takeRoleMethod.Invoke(window, new object[] { true });
+        Require(WaitFor(() => statusDock.ProgramWindow == 0 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
+            "First Take did not make the top window follow Program.");
+        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.42f), "Top program tint after first Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.30f), "Bottom preview tint after first Take");
+        statusDock.ActiveWindow = 1;
+        takeRoleMethod.Invoke(window, new object[] { true });
+        Require(WaitFor(() => statusDock.ProgramWindow == 1 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
+            "Second Take did not move the Program role to the bottom window.");
+        CheckTakeTint(0, Color.Transparent, "Released idle top tint after second Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.42f), "Bottom program tint after second Take");
+        Require(DockWindowField<Label>(statusDock, 1, "_caption").Text.StartsWith("● 播出窗·PGM")
+            && !DockWindowField<Label>(statusDock, 0, "_caption").Text.StartsWith("● 播出窗"),
+            "Take did not move the Program caption to the newly following window.");
+        Console.WriteLine("PASS: successive Takes move the Program caption to the newly following window");
         outputState.Disconnect();
         window.Close();
         Console.WriteLine("PASS: main window starts, lays out and closes with the document controls");
@@ -1269,6 +1354,7 @@ internal static class DocumentTests
         Console.WriteLine("PASS: background-music playlists persist");
 
         TestSlideTransitions();
+        Require(takeRoleChecks.Count == 0, "Take tint failures: " + string.Join(", ", takeRoleChecks));
     }
 
     private static Control? FindByTypeName(Control root, string name)
@@ -1535,6 +1621,9 @@ internal static class DocumentTests
                 "A file dropped on the following window did not preview in the other window.");
             Require(redirectDock.ProgramWindow == 1 && !ReferenceEquals(redirectBottom.CurrentFile, redirectDropped),
                 "A drop on the following window disturbed the mirror.");
+            Require(((ToastStack)type.GetField("_toastStack", flags)!.GetValue(window)!).Notices
+                .Any(notice => notice.Message == "播出窗不动，已在预览窗预览。"),
+                "Redirecting a drop did not show the expected notice.");
             redirectDock.ReleaseProgramWindow();
             redirectTop.Stop();
             redirectBottom.Stop();
@@ -1557,6 +1646,8 @@ internal static class DocumentTests
                     Pump(150);
                     if (page == "_settingsPanel")
                     {
+                        Require(Descendants(window).OfType<Label>().Any(label => label.Text.Contains("空闲的窗口")
+                            && label.Text.Contains("只在预览窗里播放")), "Cast-key settings description lost the window routing wording.");
                         var tags = Descendants(window).OfType<Label>().Where(label => Equals(label.Tag, "effect")).ToArray();
                         var palette = UiPalette.For(theme);
                         // Settings save at once (no 保存设置): no 保存后生效 tag is left; 新播放生效 stays a warning.
