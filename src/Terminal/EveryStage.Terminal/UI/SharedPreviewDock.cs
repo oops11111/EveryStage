@@ -19,7 +19,8 @@ namespace EveryStage.Terminal.UI;
 /// MainWindow decides which window does what (<see cref="ProgramWindow"/>, <see cref="FreeWindow"/>):
 /// a cast goes on air and the window already following the big screen keeps following it, else the
 /// first free window starts to, else the top one; a file dropped on a window plays in that window.
-/// Between the windows: a single 「切换」 button, which puts the active local window on air from its head.
+/// Each window carries its own two cast buttons (「从开始位置投屏」 / 「从当前位置投屏」),
+/// which put that window's content on air from its head or from its current preview position.
 ///
 /// When a window's engine fails, an error card covers it (重试 / 跳过 / 从文件库移除 / 用系统程序打开).
 /// Laid out by hand (<see cref="OnLayout"/>): the two windows share whatever height is left.
@@ -77,7 +78,6 @@ internal sealed class SharedPreviewDock : Panel
     private readonly RoundedActionButton _presenterButton;
     private readonly RoundedActionButton _collapseButton;
     private readonly MonitorWindow[] _windows;
-    private readonly RoundedActionButton _takeButton;
     private readonly DeviceCastCard _deviceCard;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly ToolTip _toolTip = new();
@@ -117,10 +117,12 @@ internal sealed class SharedPreviewDock : Panel
     /// <summary>The bottom window's surface (MainWindow builds the second preview engine on it).</summary>
     public PreviewSurface SecondSurface => _windows[1].Surface;
 
-    /// <summary>The active local window on air: 「切换」 puts it on air from its head (the transition
-    /// comes from the item override, then 设置 · 大屏过场). The 从当前位置播放 hotkey takes the
-    /// preview position instead; both funnel through MainWindow.</summary>
-    public event Action? TakeRequested;
+    /// <summary>A window's own cast button was pressed: put that window's content on air. The
+    /// int is the window index, the bool is fromStart — true casts from the head
+    /// (「从开始位置投屏」), false from the current preview position (「从当前位置投屏」).
+    /// MainWindow owns the take itself (refusals, confirmations, follow); the dock only
+    /// reports which window and which shape.</summary>
+    public event Action<int, bool>? CastRequested;
 
     /// <summary>A file (from the library) or a path (from Explorer) was dropped on window 0 / 1.</summary>
     public event Action<int, MediaFile?, string?>? FileDropped;
@@ -172,11 +174,6 @@ internal sealed class SharedPreviewDock : Panel
 
         _windows = new[] { new MonitorWindow(this, 0), new MonitorWindow(this, 1) };
 
-        _takeButton = TextButton("切换 ↓", "把活动窗口的内容从头切到大屏");
-        ModernUi.StyleButton(_takeButton, primary: true);
-        _takeButton.Font = new Font(ModernUi.UiFontSemibold, 10F);
-        _takeButton.AccessibleName = "切换到大屏";
-
         _deviceCard = new DeviceCastCard();
         _deviceCard.TakeRequested += () => DeviceTakeRequested?.Invoke();
         _deviceCard.RevertRequested += () => DeviceRevertRequested?.Invoke();
@@ -189,10 +186,8 @@ internal sealed class SharedPreviewDock : Panel
         presenterMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null;
         _presenterButton.ContextMenuStrip = presenterMenu;
 
-        Controls.AddRange(new Control[] { _presenterButton, _collapseButton, _takeButton, _deviceCard.Card });
+        Controls.AddRange(new Control[] { _presenterButton, _collapseButton, _deviceCard.Card });
         foreach (var window in _windows) window.AddTo(this);
-
-        _takeButton.Click += (_, _) => TakeRequested?.Invoke();
 
         _timer = new System.Windows.Forms.Timer { Interval = 200 };
         _timer.Tick += (_, _) => RefreshNow();
@@ -223,7 +218,7 @@ internal sealed class SharedPreviewDock : Panel
     /// <summary>The window that follows the big screen, or null.</summary>
     public int? ProgramWindow => Array.FindIndex(_windows, w => w.SyncedToProgram) is var i and >= 0 ? i : null;
 
-    /// <summary>The window the take buttons put on air (the last local window used).</summary>
+    /// <summary>The last local window used (Ctrl+Enter casts from it; the document bar follows it).</summary>
     public int ActiveWindow
     {
         get => _activeWindow;
@@ -319,9 +314,8 @@ internal sealed class SharedPreviewDock : Panel
         // self-tests embed their own controls through it) and the formula must stay correct
         // for them; in production the monitors get the full height back.
         int fixedHeight = button + gap                                   // top row
-            + windowChrome * 2 + gap                                     // captions + transports
+            + windowChrome * 2 + gap                                     // captions + transports + cast rows
             + documentHeight
-            + S(36) + gap                                                // take row
             + (deviceHeight > 0 ? deviceHeight + gap : 0)
             + (_runControls != null ? _runControls.Height + gap : 0);
         int fullMonitor = (w - S(4)) * 9 / 16 + S(4);
@@ -373,9 +367,6 @@ internal sealed class SharedPreviewDock : Panel
             _documentBar.Bounds = new Rectangle(x, y, w, button);
             y += button + S(6);
         }
-
-        _takeButton.Bounds = new Rectangle(x, y, w, S(36));
-        y += S(36) + gap;
 
         y = _windows[1].Layout(x, y, w, second, S);
         if (_documentBar != null && _documentBarShown && _documentBarWindow == 1)
@@ -589,12 +580,6 @@ internal sealed class SharedPreviewDock : Panel
 
         foreach (var window in _windows) window.Refresh(palette, _program, programLive, source, window.Index == _activeWindow);
 
-        var active = _windows[_activeWindow];
-        var activeState = active.Engine?.State ?? PlaybackChannelState.Idle;
-        bool canTake = _program != null && !active.SyncedToProgram && active.Engine?.CurrentFile != null
-            && activeState is not (PlaybackChannelState.Idle or PlaybackChannelState.Failed or PlaybackChannelState.Loading);
-        _takeButton.Enabled = canTake;
-
         _deviceCard.Update(_deviceConnected, _deviceName ?? "设备来投", _deviceOnProgram,
             _program == null ? "未连接扩展屏" : "等待设备来投", _program != null,
             ProgramWindow != null, _deviceSignalStalled);
@@ -633,9 +618,10 @@ internal sealed class SharedPreviewDock : Panel
 
     /// <summary>
     /// One of the two identical monitor windows: a frame with the window's own preview surface and, on top
-    /// of it while it follows the big screen, the <see cref="ProgramMirror"/>; a caption line; and the
+    /// of it while it follows the big screen, the <see cref="ProgramMirror"/>; a caption line; the
     /// compact transport (⏮ ⏯ ⏹ ⏭ · progress · time) that drives this window's engine — or the big screen
-    /// while the window follows it. Files can be dropped on it.
+    /// while the window follows it; and two cast buttons that put this window's content on air from
+    /// its head or from its current preview position. Files can be dropped on it.
     /// </summary>
     private sealed class MonitorWindow
     {
@@ -643,6 +629,7 @@ internal sealed class SharedPreviewDock : Panel
         private readonly Panel _frame;
         private readonly Label _caption;
         private readonly RoundedActionButton _previous, _playPause, _stop, _next;
+        private readonly RoundedActionButton _castFromStart, _castFromCurrent;
         private readonly MediaTrack _progress;
         private readonly Label _time;
         private readonly ErrorCard _error;
@@ -709,6 +696,16 @@ internal sealed class SharedPreviewDock : Panel
             _next = dock.IconButton("", "下一项 / 下一页");
             _progress = new MediaTrack { AccessibleName = "播放进度" };
             _time = ModernUi.SetForegroundRole(new Label { Text = "--:-- / --:--", Font = new Font(ModernUi.UiFont, 8.5F), TextAlign = ContentAlignment.MiddleRight }, UiForegroundRole.Muted);
+            _castFromStart = dock.TextButton("从开始位置投屏", "把这个窗口的内容从头投到大屏（位置归零，演示文稿从起始页开始）");
+            ModernUi.StyleButton(_castFromStart, primary: true);
+            _castFromStart.Font = new Font(ModernUi.UiFontSemibold, 10F);
+            _castFromStart.AccessibleName = "从开始位置投屏";
+            _castFromStart.Click += (_, _) => dock.CastRequested?.Invoke(Index, true);
+            _castFromCurrent = dock.TextButton("从当前位置投屏", "把这个窗口的内容从当前预览位置投到大屏");
+            ModernUi.StyleButton(_castFromCurrent, primary: true);
+            _castFromCurrent.Font = new Font(ModernUi.UiFontSemibold, 10F);
+            _castFromCurrent.AccessibleName = "从当前位置投屏";
+            _castFromCurrent.Click += (_, _) => dock.CastRequested?.Invoke(Index, false);
             _error = new ErrorCard();
             _error.Retry += () => Engine?.RetryCurrentFile();
             _error.Skip += () => { if (Engine != null && !Engine.NextManual()) Engine.Stop(); };
@@ -768,7 +765,7 @@ internal sealed class SharedPreviewDock : Panel
             if (!_synced) _dock._activeWindow = Index;
         }
 
-        public void AddTo(SharedPreviewDock dock) => dock.Controls.AddRange(new Control[] { _frame, _caption, _previous, _playPause, _stop, _next, _progress, _time });
+        public void AddTo(SharedPreviewDock dock) => dock.Controls.AddRange(new Control[] { _frame, _caption, _previous, _playPause, _stop, _next, _progress, _time, _castFromStart, _castFromCurrent });
 
         public void Bind(PlaybackEngine engine)
         {
@@ -785,8 +782,8 @@ internal sealed class SharedPreviewDock : Panel
             _dock.RefreshNow();
         }
 
-        /// <summary>Height of everything but the picture: caption + transport row.</summary>
-        public static int ChromeHeight(Func<int, int> s) => s(20) + s(4) + s(ButtonHeight) + s(6);
+        /// <summary>Height of everything but the picture: caption + transport row + cast row.</summary>
+        public static int ChromeHeight(Func<int, int> s) => s(20) + s(4) + s(ButtonHeight) + s(4) + s(ButtonHeight) + s(6);
 
         public int Layout(int x, int y, int w, int pictureHeight, Func<int, int> S)
         {
@@ -801,6 +798,11 @@ internal sealed class SharedPreviewDock : Panel
             int progressLeft = x + row.Length * step + S(4);
             _time.Bounds = new Rectangle(x + w - timeWidth, y, timeWidth, button);
             _progress.Bounds = new Rectangle(progressLeft, y + (button - S(24)) / 2, Math.Max(1, _time.Left - S(6) - progressLeft), S(24));
+            y += button + S(4);
+            int castGap = S(6);
+            int castWidth = (w - castGap) / 2;
+            _castFromStart.Bounds = new Rectangle(x, y, castWidth, button);
+            _castFromCurrent.Bounds = new Rectangle(x + castWidth + castGap, y, w - castWidth - castGap, button);
             return y + button + S(6);
         }
 
@@ -902,6 +904,13 @@ internal sealed class SharedPreviewDock : Panel
             bool controllable = _synced ? programLive && source == ProgramSource.LocalMedia : hasFile;
             _previous.Enabled = _next.Enabled = controllable && state != PlaybackChannelState.Loading;
             _stop.Enabled = _synced ? programLive : hasFile;
+            // Per-window cast gate: the same four conditions the old single take button used,
+            // computed for this window — a window already following the big screen, one with
+            // nothing in it, or one still loading/failed cannot cast. The Program engine must
+            // be attached (no extended display, no cast).
+            bool canCast = _program != null && !_synced && Engine is { CurrentFile: not null,
+                State: not (PlaybackChannelState.Idle or PlaybackChannelState.Failed or PlaybackChannelState.Loading) };
+            _castFromStart.Enabled = _castFromCurrent.Enabled = canCast;
             bool canToggle = controllable && engine != null && (engine.CanPause || engine.IsPaused || engine.IsCompleted);
             _playPause.Enabled = canToggle;
             SetText(_playPause, engine != null && (engine.IsPaused || engine.IsCompleted || state != PlaybackChannelState.Playing) ? "" : "", null);

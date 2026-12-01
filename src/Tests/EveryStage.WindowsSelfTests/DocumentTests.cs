@@ -27,7 +27,7 @@ internal static class DocumentTests
         Exception? failure = null;
         var thread = new Thread(() =>
         {
-            try { TestContainedThumbnails(directory); TestThumbnailDiskCache(directory); TestVisibleThumbnails(directory); TestFilesHeaderNarrow(directory); TestActivityThumbnailAvailability(directory); TestPresenterContentOrdering(); TestDocumentOutputDisposal(directory); TestThemeRoles(); TestAudioOutputSettings(directory); TestDefaultAudioNotifications(); TestHotkeyRegistration(); TestMainWindowStarts(directory); TestProgramFailureStatus(directory); TestFocusIsInTextBox(); TestPictureClickActivatesWindow(directory); }
+            try { TestContainedThumbnails(directory); TestThumbnailDiskCache(directory); TestVisibleThumbnails(directory); TestFilesHeaderNarrow(directory); TestActivityThumbnailAvailability(directory); TestPresenterContentOrdering(); TestDocumentOutputDisposal(directory); TestThemeRoles(); TestAudioOutputSettings(directory); TestDefaultAudioNotifications(); TestHotkeyRegistration(); TestMainWindowStarts(directory); TestProgramFailureStatus(directory); TestFocusIsInTextBox(); TestPictureClickActivatesWindow(directory); TestPerWindowCastButtons(directory); TestRetiredHotkeyAbsent(directory); }
             catch (Exception ex) { failure = ex; }
         });
         thread.SetApartmentState(ApartmentState.STA);
@@ -530,7 +530,11 @@ internal static class DocumentTests
         Require((int)versionField.GetValue(presenter)! == 1 && nextSlide.Image == null && notes.Text == "",
             "Ending a show did not invalidate pending presenter data and clear the previous slide.");
         setNotes.Invoke(presenter, new object[] { "" });
-        var take = (Button)typeof(SharedPreviewDock).GetField("_takeButton", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(dock)!;
+        var castFromStartTop = DockWindowField<Button>(dock, 0, "_castFromStart");
+        var castFromCurrentTop = DockWindowField<Button>(dock, 0, "_castFromCurrent");
+        var castFromStartBottom = DockWindowField<Button>(dock, 1, "_castFromStart");
+        var castFromCurrentBottom = DockWindowField<Button>(dock, 1, "_castFromCurrent");
+        var castButtons = new[] { castFromStartTop, castFromCurrentTop, castFromStartBottom, castFromCurrentBottom };
         var monitorFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         // Two identical 监看 windows (captions); the big-screen status lives in the title bar.
         var previewStatus = DockWindowField<Label>(dock, 0, "_caption");
@@ -642,7 +646,7 @@ internal static class DocumentTests
                 Require(notes.ForeColor == monitorPalette.Muted, "Empty presenter notes lost their muted role after theme switching.");
                 Require(monitorMenuColors.ToolStripDropDownBackground == monitorPalette.Surface,
                     "Monitor menu followed the page palette instead of the monitor palette.");
-                Require(dock.BackColor == ModernUi.Mix(monitorPalette.Rail, Color.Black, 0.4f) && take.BackColor == monitorPalette.AccentFill && take.ForeColor == monitorPalette.AccentFillForeground,
+                Require(dock.BackColor == ModernUi.Mix(monitorPalette.Rail, Color.Black, 0.4f) && castButtons.All(b => b.BackColor == monitorPalette.AccentFill && b.ForeColor == monitorPalette.AccentFillForeground),
                     $"Monitor chrome did not keep its dark palette under {theme}.");
                 Require(runLabel.ForeColor == monitorPalette.Text && runButton.BackColor == monitorPalette.AccentFill,
                     $"Dynamically attached run controls did not use monitor colours under {theme}.");
@@ -708,7 +712,7 @@ internal static class DocumentTests
                 Require(pageBox.BackColor == SystemColors.Window && pageBox.ForeColor == SystemColors.WindowText
                     && pageCount.ForeColor == SystemColors.WindowText && notes.ForeColor == SystemColors.WindowText,
                     "Document page controls or empty presenter notes did not use high-contrast roles.");
-                Require(dock.BackColor == SystemColors.Control && take.BackColor == SystemColors.Highlight && take.ForeColor == SystemColors.HighlightText,
+                Require(dock.BackColor == SystemColors.Control && castButtons.All(b => b.BackColor == SystemColors.Highlight && b.ForeColor == SystemColors.HighlightText),
                     "Monitor did not yield to the system high-contrast palette.");
                 Require(runLabel.ForeColor == SystemColors.WindowText && runButton.BackColor == SystemColors.Highlight,
                     "Dynamically attached run controls did not use high-contrast colours.");
@@ -764,7 +768,7 @@ internal static class DocumentTests
                 "A dialog created in high contrast could not restore distinct warning and ordinary text roles.");
             Require(!ModernUi.Palette.IsHighContrast && button.BackColor == UiPalette.Normal(AppTheme.Tech).AccentFill,
                 "Leaving high contrast did not restore the configured theme.");
-            Require(dock.BackColor == ModernUi.Mix(UiPalette.Normal(AppTheme.Dark).Rail, Color.Black, 0.4f) && take.BackColor == UiPalette.Normal(AppTheme.Dark).AccentFill,
+            Require(dock.BackColor == ModernUi.Mix(UiPalette.Normal(AppTheme.Dark).Rail, Color.Black, 0.4f) && castButtons.All(b => b.BackColor == UiPalette.Normal(AppTheme.Dark).AccentFill),
                 "Monitor did not restore its dark palette after high contrast.");
             using (var modalOwner = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Opacity = 0 })
             {
@@ -884,6 +888,7 @@ internal static class DocumentTests
         }
         Require(externalOpens == 0, "A document path launched an external application.");
         TestMainWindowStarts(directory);
+        TestCastSnapshotShapes(directory);
     }
 
     /// <summary>OP-04/OP-09/OP-27/OP-29: the title-bar status names a failed or stalled Program
@@ -995,6 +1000,160 @@ internal static class DocumentTests
         Require(dock.ActiveWindow == 0, "Clicking the picture of the window following the big screen switched the active window.");
         Require(first.State == PlaybackChannelState.Playing, "Clicking the following window's picture changed playback.");
         Console.WriteLine("PASS: clicking a window's picture only switches the active window; playback is untouched");
+    }
+
+    /// <summary>Per-window cast: each monitor window carries its own two cast buttons with the
+    /// exact texts, the dock-level take button and its event are gone, the per-window enable
+    /// gate follows the same four conditions the old single button used (Program attached, not
+    /// already following, content present, not Idle/Failed/Loading), and pressing a button
+    /// reports (window, fromStart) to the host. The retired 从当前位置播放 hotkey has no
+    /// member, no default and no settings row (that row is pinned separately, below).</summary>
+    private static void TestPerWindowCastButtons(string directory)
+    {
+        string dir = Path.Combine(directory, "perwindowcast");
+        Directory.CreateDirectory(dir);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var machine = new OutputStateMachine();
+        using var dock = new SharedPreviewDock(machine);
+        Require(typeof(SharedPreviewDock).GetField("_takeButton", flags) == null, "Dock-level take button was not removed.");
+        Require(typeof(SharedPreviewDock).GetEvent("TakeRequested") == null, "Dock-level TakeRequested event was not removed.");
+        Require(typeof(SharedPreviewDock).GetEvent("CastRequested") != null, "Per-window CastRequested event is missing.");
+        Require(typeof(HotkeyAction).GetField("TakeFromCurrentPosition", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) == null, "Retired hotkey member still exists.");
+        Require(!Enum.GetNames<HotkeyAction>().Contains("TakeFromCurrentPosition"), "Retired hotkey name still enumerated.");
+        Require(!HotkeyDefaults.Codes.Keys.Any(key => key.ToString() == "TakeFromCurrentPosition"), "Retired hotkey still has a default.");
+        Require(HotkeyDefaults.Codes.Count == 7, "Hotkey defaults do not cover exactly the seven remaining actions.");
+        foreach (int window in new[] { 0, 1 })
+        {
+            var fromStart = DockWindowField<Button>(dock, window, "_castFromStart");
+            var fromCurrent = DockWindowField<Button>(dock, window, "_castFromCurrent");
+            Require(fromStart.Text == "从开始位置投屏" && fromStart.AccessibleName == "从开始位置投屏",
+                $"Window {window} from-start cast button has the wrong text.");
+            Require(fromCurrent.Text == "从当前位置投屏" && fromCurrent.AccessibleName == "从当前位置投屏",
+                $"Window {window} from-current cast button has the wrong text.");
+        }
+        string imagePath = Path.Combine(dir, "cast.png");
+        using (var image = new Bitmap(16, 16)) image.Save(imagePath, ImageFormat.Png);
+        var media = new MediaFile { SourcePath = imagePath, Kind = MediaKind.Image, StayDuration = TimeSpan.FromSeconds(60), OnCompletion = CompletionAction.Loop };
+        using var first = new PlaybackEngine(PlaybackChannel.Preview, dock.PreviewSurface, null,
+            new SettingsStore(Path.Combine(dir, "first.json")), new ScenarioStore(), null, dir);
+        using var second = new PlaybackEngine(PlaybackChannel.Preview, dock.SecondSurface, null,
+            new SettingsStore(Path.Combine(dir, "second.json")), new ScenarioStore(), null, dir);
+        using var program = new PlaybackEngine(PlaybackChannel.Program, new PreviewSurface(), null,
+            new SettingsStore(Path.Combine(dir, "program.json")), new ScenarioStore(), machine, dir);
+        dock.BindPreview(first);
+        dock.BindSecondPreview(second);
+        var castFromStartTop = DockWindowField<Button>(dock, 0, "_castFromStart");
+        var castFromCurrentTop = DockWindowField<Button>(dock, 0, "_castFromCurrent");
+        var castFromStartBottom = DockWindowField<Button>(dock, 1, "_castFromStart");
+        var castFromCurrentBottom = DockWindowField<Button>(dock, 1, "_castFromCurrent");
+        var refreshNow = typeof(SharedPreviewDock).GetMethod("RefreshNow", flags)!;
+        void Refresh() => refreshNow.Invoke(dock, null);
+        first.RequestPlay(media);
+        Require(WaitFor(() => first.State == PlaybackChannelState.Playing, 5000), "Cast fixture did not start playing.");
+        Refresh();
+        Require(!castFromStartTop.Enabled && !castFromCurrentTop.Enabled, "Cast buttons enabled with no Program attached.");
+        dock.AttachProgram(program);
+        Refresh();
+        Require(castFromStartTop.Enabled && castFromCurrentTop.Enabled, "Playing window cannot cast with Program attached.");
+        Require(!castFromStartBottom.Enabled && !castFromCurrentBottom.Enabled, "Idle window can cast.");
+        dock.SyncWindowToProgram(0);
+        Refresh();
+        Require(!castFromStartTop.Enabled && !castFromCurrentTop.Enabled, "Following window can still cast.");
+        second.RequestPlay(media);
+        Require(WaitFor(() => second.State == PlaybackChannelState.Playing, 5000), "Second cast fixture did not start playing.");
+        Refresh();
+        Require(castFromStartBottom.Enabled && castFromCurrentBottom.Enabled, "Playing second window cannot cast while the first follows.");
+        dock.ReleaseProgramWindow();
+        second.Stop();
+        Require(WaitFor(() => second.State == PlaybackChannelState.Idle, 5000), "Second engine did not stop.");
+        Refresh();
+        Require(!castFromStartBottom.Enabled && !castFromCurrentBottom.Enabled, "Cast buttons stayed enabled after release/stop.");
+        first.RequestPlay(media);
+        Require(WaitFor(() => first.State == PlaybackChannelState.Playing, 5000), "Cast fixture did not restart.");
+        dock.AttachProgram(null);
+        Refresh();
+        Require(!castFromStartTop.Enabled && !castFromCurrentTop.Enabled, "Cast buttons stayed enabled after the Program was detached.");
+        var reported = new List<(int Window, bool FromStart)>();
+        dock.CastRequested += (window, fromStart) => reported.Add((window, fromStart));
+        dock.AttachProgram(program);
+        Refresh();
+        Require(castFromStartTop.Enabled && castFromCurrentTop.Enabled, "Playing window cannot cast after re-attach.");
+        var onClick = typeof(Control).GetMethod("OnClick", flags)!;
+        onClick.Invoke(castFromStartTop, new object[] { EventArgs.Empty });
+        onClick.Invoke(castFromCurrentTop, new object[] { EventArgs.Empty });
+        Require(reported.Count == 2 && reported[0] == (0, true) && reported[1] == (0, false), "Cast buttons did not report (window, fromStart).");
+        Console.WriteLine("PASS: per-window cast buttons carry the exact texts, gate per window, and report (window, fromStart)");
+    }
+
+    /// <summary>The retired 从当前位置播放 hotkey has no row in 设置 · 热键; the Take row keeps
+    /// its from-head wording.</summary>
+    private static void TestRetiredHotkeyAbsent(string directory)
+    {
+        string path = Path.Combine(directory, "retired-hotkey-settings.json");
+        var settings = new SettingsStore(path);
+        using var panel = new SettingsPanel(settings, new EveryStage.Discovery.DeviceIdentity { DeviceId = Guid.NewGuid(), DeviceName = "测试" });
+        var labels = Descendants(panel).OfType<Label>().Select(label => label.Text).ToArray();
+        Require(!labels.Any(text => text.Contains("从当前位置播放")), "Retired hotkey still has a settings row.");
+        Require(labels.Any(text => text == "投到大屏（Take，从头）"), "Take hotkey row is missing from settings.");
+        Require(labels.Any(text => text.Contains("从头投到大屏")), "Take hotkey description lost its from-head wording.");
+        Console.WriteLine("PASS: retired hotkey has no settings row; Take row keeps its from-head wording");
+    }
+
+    /// <summary>Per-window cast shapes: a window's 「从开始位置投屏」 puts its document on air
+    /// from the head (no carried page state), while 「从当前位置投屏」 carries the preview's
+    /// exact page. Driven through MainWindow's take path with live sync off, so the program
+    /// position can only come from the snapshot itself.</summary>
+    private static void TestCastSnapshotShapes(string directory)
+    {
+        string dir = Path.Combine(directory, "castshapes");
+        Directory.CreateDirectory(dir);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var machine = new OutputStateMachine();
+        using var window = new MainWindow(machine, null, new FileLibraryStore(Path.Combine(dir, "library.json")),
+            new EveryStage.Terminal.Devices.PairedDeviceStore(Path.Combine(dir, "paired.json")), new ScenarioStore(),
+            new ScenarioRepository(Path.Combine(dir, "scenarios.json")), new SettingsStore(Path.Combine(dir, "settings.json")),
+            EveryStage.Discovery.DeviceIdentity.LoadOrCreate("selftest", Path.Combine(dir, "identity.json")),
+            new EveryStage.Terminal.Logging.DeviceConnectionLogger(dir), new MusicLibraryStore(Path.Combine(dir, "music.json")),
+            new EveryStage.Terminal.Logging.FileOperationLogger(dir))
+        { Opacity = 0, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), FirstRunGuideEnabled = false };
+        window.Show();
+        Pump(400);
+        var preview = (PlaybackEngine)typeof(MainWindow).GetField("_preview", flags)!.GetValue(window)!;
+        var second = (PlaybackEngine)typeof(MainWindow).GetField("_preview2", flags)!.GetValue(window)!;
+        var program = (PlaybackEngine)typeof(MainWindow).GetField("_playback", flags)!.GetValue(window)!;
+        var dock = (SharedPreviewDock)typeof(MainWindow).GetField("_previewDock", flags)!.GetValue(window)!;
+        var sync = (DocumentProgramSync?)typeof(SharedPreviewDock).GetField("_documentSync", flags)!.GetValue(dock);
+        Require(sync != null, "Document/program sync was not bound in the main window.");
+        sync!.SetLiveSync(false);
+        machine.SetCastSwitch(true);
+        Require(machine.RequestLocalFilePlayback(), "Could not drive the output state machine to Active/LocalMedia.");
+        string pdf = Path.Combine(dir, "shapes.pdf");
+        WriteColoredPdf(pdf, 10);
+        var file = new MediaFile { SourcePath = pdf, Kind = MediaKind.Document };
+        var take = typeof(MainWindow).GetMethod("TakePreviewToProgram", flags)!;
+        preview.RequestPlay(file);
+        Require(WaitFor(() => preview.State == PlaybackChannelState.Playing && preview.PdfView != null, 10000), "Preview PDF did not open.");
+        preview.PdfView!.GoToPage(6);
+        Require(preview.PdfView.State.PageIndex == 5, "Preview did not browse to page 6.");
+        take.Invoke(window, new object[] { 0, true });
+        Require(WaitFor(() => program.State == PlaybackChannelState.Playing && program.PdfView != null, 10000), "Program PDF did not open from the head.");
+        Pump(500);
+        Require(program.PdfView!.State.PageIndex == 0, $"From-head cast did not start at page 1 (at page {program.PdfView.State.PageIndex + 1}).");
+        program.Stop();
+        Require(WaitFor(() => program.State == PlaybackChannelState.Idle, 5000), "Program did not stop.");
+        second.RequestPlay(file);
+        Require(WaitFor(() => second.State == PlaybackChannelState.Playing && second.PdfView != null, 10000), "Second preview PDF did not open.");
+        second.PdfView!.GoToPage(6);
+        Require(second.PdfView.State.PageIndex == 5, "Second preview did not browse to page 6.");
+        take.Invoke(window, new object[] { 1, false });
+        Require(WaitFor(() => program.State == PlaybackChannelState.Playing && program.PdfView != null, 10000), "Program PDF did not open from the current position.");
+        Pump(500);
+        Require(program.PdfView!.State.PageIndex == 5, $"From-current cast did not keep page 6 (at page {program.PdfView.State.PageIndex + 1}).");
+        program.Stop();
+        preview.Stop();
+        second.Stop();
+        machine.Disconnect();
+        Console.WriteLine("PASS: from-head cast starts at page 1, from-current cast keeps the preview page");
     }
 
     /// <summary>The real main window (preview dock, document control row, side bar) constructs, shows,
