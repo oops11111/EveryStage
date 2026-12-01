@@ -883,8 +883,12 @@ internal static class DocumentTests
             ExternalOpener.TestHook = null;
         }
         Require(externalOpens == 0, "A document path launched an external application.");
-        TestMainWindowStarts(directory);
-        TestPictureClickActivatesWindow(directory);
+        var roleTestFailures = new List<Exception>();
+        try { TestMainWindowStarts(directory); }
+        catch (Exception ex) { roleTestFailures.Add(ex); Console.WriteLine("FAIL: main window tests: " + ex); }
+        try { TestPictureClickActivatesWindow(directory); }
+        catch (Exception ex) { roleTestFailures.Add(ex); Console.WriteLine("FAIL: monitor role tests: " + ex); }
+        if (roleTestFailures.Count > 0) throw new AggregateException("Window tests failed.", roleTestFailures);
     }
 
     /// <summary>OP-04/OP-09/OP-27/OP-29: the title-bar status names a failed or stalled Program
@@ -1302,19 +1306,33 @@ internal static class DocumentTests
         var takeRoleFileOne = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
         var takeRoleFileTwo = new MediaFile { SourcePath = readyImage, Kind = MediaKind.Image };
         var takeRoleMethod = typeof(MainWindow).GetMethod("TakePreviewToProgram", mainWindowFlags)!;
+        var takeRoleChecks = new List<string>();
+        var takeRolePalette = UiPalette.For(AppTheme.Dark);
+        void CheckTakeTint(int index, Color expected, string description)
+        {
+            bool matches = DockWindowField<Label>(statusDock, index, "_caption").BackColor == expected;
+            Console.WriteLine($"{(matches ? "PASS" : "FAIL")}: {description}");
+            if (!matches) takeRoleChecks.Add(description);
+        }
         statusDock.ReleaseProgramWindow();
         takeRoleFirst.RequestPlay(takeRoleFileOne);
         takeRoleSecond.RequestPlay(takeRoleFileTwo);
         Require(WaitFor(() => takeRoleFirst.State == PlaybackChannelState.Playing && takeRoleSecond.State == PlaybackChannelState.Playing, 5000),
             "Take role fixtures did not start.");
+        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.18f), "Top preview tint before Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.18f), "Bottom preview tint before Take");
         statusDock.ActiveWindow = 0;
         takeRoleMethod.Invoke(window, new object[] { true });
         Require(WaitFor(() => statusDock.ProgramWindow == 0 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
             "First Take did not make the top window follow Program.");
+        CheckTakeTint(0, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.30f), "Top program tint after first Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Preview, 0.18f), "Bottom preview tint after first Take");
         statusDock.ActiveWindow = 1;
         takeRoleMethod.Invoke(window, new object[] { true });
         Require(WaitFor(() => statusDock.ProgramWindow == 1 && feedbackProgram.State == PlaybackChannelState.Playing, 5000),
             "Second Take did not move the Program role to the bottom window.");
+        CheckTakeTint(0, Color.Transparent, "Released idle top tint after second Take");
+        CheckTakeTint(1, ModernUi.Mix(takeRolePalette.SurfaceRaised, takeRolePalette.Danger, 0.30f), "Bottom program tint after second Take");
         Require(DockWindowField<Label>(statusDock, 1, "_caption").Text.StartsWith("● 播出窗·PGM")
             && !DockWindowField<Label>(statusDock, 0, "_caption").Text.StartsWith("● 播出窗"),
             "Take did not move the Program caption to the newly following window.");
@@ -1336,6 +1354,7 @@ internal static class DocumentTests
         Console.WriteLine("PASS: background-music playlists persist");
 
         TestSlideTransitions();
+        Require(takeRoleChecks.Count == 0, "Take tint failures: " + string.Join(", ", takeRoleChecks));
     }
 
     private static Control? FindByTypeName(Control root, string name)
