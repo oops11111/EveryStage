@@ -1161,10 +1161,21 @@ internal static class DocumentTests
         Require(titleStatusLabel.Text.Contains(Path.GetFileName(readyImage)) && titleStatusLabel.Text.Contains(" · 已暂停"),
             "Paused output status omitted the file name or pause suffix.");
         feedbackProgram.Resume();
-        typeof(MainWindow).GetMethod("ToggleFadeToBlack", mainWindowFlags)!.Invoke(window, null);
-        Require(pr18Ftb.BackColor == ModernUi.Palette.AccentFill && pr18Ftb.ForeColor == ModernUi.Palette.AccentFillForeground,
-            "Active FTB button did not use checked colours.");
-        typeof(MainWindow).GetMethod("ToggleFadeToBlack", mainWindowFlags)!.Invoke(window, null);
+        var pr18PreviousBounds = window.ProgramScreenBounds;
+        var pr18FtbController = (FadeToBlackController)typeof(MainWindow).GetField("_ftbController", mainWindowFlags)!.GetValue(window)!;
+        try
+        {
+            window.ProgramScreenBounds = () => new Rectangle(-32000, -32000, 16, 16);
+            typeof(MainWindow).GetMethod("ToggleFadeToBlack", mainWindowFlags)!.Invoke(window, null);
+            Require(pr18FtbController.IsActive, "FTB did not activate with a program screen.");
+            Require(pr18Ftb.BackColor == ModernUi.Palette.AccentFill && pr18Ftb.ForeColor == ModernUi.Palette.AccentFillForeground,
+                "Active FTB button did not use checked colours.");
+        }
+        finally
+        {
+            pr18FtbController.Reset();
+            window.ProgramScreenBounds = pr18PreviousBounds;
+        }
         typeof(MainWindow).GetMethod("UpdateStatusLabel", mainWindowFlags)!.Invoke(window, null);
         titleStatusLabel.ForeColor = Color.Magenta;
         Require(ModernUi.ApplyForegroundRole(titleStatusLabel, UiPalette.For(AppTheme.Dark))
