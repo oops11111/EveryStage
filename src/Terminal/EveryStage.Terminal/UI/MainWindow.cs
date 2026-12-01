@@ -290,7 +290,7 @@ public sealed class MainWindow : GradientForm
             PlayInWindow(dropped, window);
         };
         _previewDock.AttachProgram(playback);
-        _previewDock.TakeRequested += () => TakePreviewToProgram(fromStart: true);
+        _previewDock.CastRequested += (window, fromStart) => TakePreviewToProgram(window, fromStart);
         _previewDock.StopProgramRequested += StopProgramOutput;
         _previewDock.TogglePauseRequested += TogglePlayPause; // DEV-11: presenter-window Space
         _previewDock.DeviceTakeRequested += () => DeviceTakeRequested?.Invoke();
@@ -871,8 +871,9 @@ public sealed class MainWindow : GradientForm
     /// window starts to — see <see cref="CastFile"/>). Nothing is paused: the old "pause Preview
     /// in the same step" behaviour died with the <see cref="PausePreview"/> calls (OP-24), and the
     /// operator avoids hearing/watching it twice only because the following window's own playback
-    /// is stopped by the sync, not by a pause. Only the 从当前位置播放 hotkey continues from the
-    /// Preview position; the dock's 「切换」 and this path both start from the head.</summary>
+    /// is stopped by the sync, not by a pause. Only a window's 「从当前位置投屏」 button continues
+    /// from the Preview position; the per-window 「从开始位置投屏」 buttons, Ctrl+Enter and this
+    /// path all start from the head.</summary>
     private void TakeFileToProgram(MediaFile file)
     {
         // Double-click: the 投屏 key unless 设置 made it the single click (then the click already cast it).
@@ -963,18 +964,19 @@ public sealed class MainWindow : GradientForm
         _toastStack.Show($"已上屏：{Path.GetFileName(file.SourcePath)}", ToastSeverity.Info);
     }
 
-    /// <summary>"投到大屏": the active window's content goes on air from its head — position zero,
-    /// no carried slide/page state, playing — or, via the 从当前位置播放 hotkey, from the captured
-    /// preview position. The taken-from window then FOLLOWS the big screen — its own playback
+    /// <summary>"投到大屏": a window's content goes on air from its head — position zero,
+    /// no carried slide/page state, playing — or, via that window's 「从当前位置投屏」 button,
+    /// from the captured preview position. The taken-from window then FOLLOWS the big screen — its own playback
     /// is stopped by the sync and it shows the Program mirror (OP-24: it does not "hold Preview
     /// on that frame"; re-taking from it is refused by the Take guard). The other window keeps
     /// whatever it was playing. The transition is never forced here: PendingTransition stays null
     /// so the curtain resolves the per-item override, then 设置 · 大屏过场.</summary>
-    /// <param name="fromStart">true (the 切换 button and Ctrl+Enter): from the head; false (the
-    /// 从当前位置播放 hotkey): from the current preview position.</param>
-    private async void TakePreviewToProgram(bool fromStart)
+    /// <param name="window">The window taken from: a per-window cast button passes its own window,
+    /// Ctrl+Enter passes the active window.</param>
+    /// <param name="fromStart">true (a 「从开始位置投屏」 button and Ctrl+Enter): from the head;
+    /// false (a 「从当前位置投屏」 button): from the current preview position.</param>
+    private async void TakePreviewToProgram(int window, bool fromStart)
     {
-        int window = _previewDock.ActiveWindow;
         var engine = WindowEngine(window);
         // Four distinct refusals, four distinct messages (OP-18): the old single toast
         // ("本地窗口里没有可以投到大屏的内容") lied for three of them — a window following the
@@ -1159,8 +1161,7 @@ public sealed class MainWindow : GradientForm
             || (keyData & Keys.KeyCode) == Keys.Enter;
         if (!(typing && editingKey))
         {
-            if (keyData == settings.HotkeyFor(HotkeyAction.Take)) { TakePreviewToProgram(fromStart: true); return true; }
-            if (keyData == settings.HotkeyFor(HotkeyAction.TakeFromCurrentPosition)) { TakePreviewToProgram(fromStart: false); return true; }
+            if (keyData == settings.HotkeyFor(HotkeyAction.Take)) { TakePreviewToProgram(_previewDock.ActiveWindow, fromStart: true); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.PauseProgram)) { TogglePlayPause(); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.NextItem)) { _activitiesPanel.RunNext(); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.PreviousItem)) { _activitiesPanel.RunPrevious(); return true; }

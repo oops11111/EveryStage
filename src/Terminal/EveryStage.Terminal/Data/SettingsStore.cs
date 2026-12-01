@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace EveryStage.Terminal.Data;
 
@@ -102,9 +103,22 @@ public sealed partial class SettingsStore
     private AppSettings ParseSettings(string path, bool keepNewerCopy)
     {
         using var stream = File.OpenRead(path);
-        using var document = JsonDocument.Parse(stream);
-        var settings = document.RootElement.Deserialize<AppSettings>(JsonOptions) ?? new AppSettings();
-        if (!document.RootElement.TryGetProperty(nameof(AppSettings.SchemaVersion), out _))
+        // Hotkey keys serialize by enum NAME, and System.Text.Json throws on a name it cannot
+        // map: a file saved before a hotkey was retired (TakeFromCurrentPosition) would
+        // otherwise discard every setting as corrupt on upgrade. Drop unknown Hotkeys names
+        // first, so an upgrade keeps everything else. A non-object root still throws, as
+        // before, so a genuinely corrupt file keeps the .bak/defaults fallback in Load.
+        var root = JsonNode.Parse(stream) as JsonObject ?? throw new JsonException("Settings root is not a JSON object.");
+        if (root["Hotkeys"] is JsonObject hotkeys)
+        {
+            var defined = new HashSet<string>(Enum.GetNames<HotkeyAction>());
+            var stale = new List<string>();
+            foreach (var pair in hotkeys)
+                if (!defined.Contains(pair.Key)) stale.Add(pair.Key);
+            foreach (var key in stale) hotkeys.Remove(key);
+        }
+        var settings = root.Deserialize<AppSettings>(JsonOptions) ?? new AppSettings();
+        if (!root.ContainsKey(nameof(AppSettings.SchemaVersion)))
             settings.SchemaVersion = 0;
         if (settings.SchemaVersion > AppSettings.CurrentSchemaVersion)
         {
@@ -170,6 +184,14 @@ public sealed partial class SettingsStore
         if (settings.SchemaVersion < 4)
             settings.GlobalEmergencyStopEnabled = true;
         settings.Hotkeys ??= new(HotkeyDefaults.Codes);
+        // Drop hotkey keys no current member defines (a retired action's numeric key in a
+        // hand-edited file): they deserialize as raw values, are never looked up, and must
+        // not re-save forever. Name keys a retired action left behind are stripped earlier,
+        // in ParseSettings, before deserialization.
+        var staleKeys = new List<HotkeyAction>();
+        foreach (var key in settings.Hotkeys.Keys)
+            if (!Enum.IsDefined(key)) staleKeys.Add(key);
+        foreach (var key in staleKeys) settings.Hotkeys.Remove(key);
         // Schema 5 (第二十一轮): Space is the global 播放 / 暂停; the old default P moves to Space.
         if (settings.SchemaVersion < 5 && settings.Hotkeys.TryGetValue(HotkeyAction.PauseProgram, out int pause) && pause == 80)
             settings.Hotkeys[HotkeyAction.PauseProgram] = 32;

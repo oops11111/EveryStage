@@ -933,6 +933,18 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
             || hotkeys.Clone().Hotkeys == hotkeys.Hotkeys)
             return (false, "Hotkey defaults / migration / deep clone are wrong.");
 
+        // Retired hotkey: a file saved before 从当前位置播放 was removed names it (and a
+        // hand-edited numeric key may carry its retired value 3). Loading must keep every
+        // other setting instead of discarding the file as corrupt, and the stale keys
+        // must not survive into the loaded settings.
+        File.WriteAllText(path, "{\"SchemaVersion\":3,\"CastSwitchDefaultOn\":false,\"Hotkeys\":{\"PauseProgram\":80,\"TakeFromCurrentPosition\":0,\"3\":0}}");
+        var retired = new SettingsStore(path).Current;
+        if (retired.CastSwitchDefaultOn
+            || retired.HotkeyCode(HotkeyAction.PauseProgram) != 32
+            || retired.HotkeyCode(HotkeyAction.Take) != (0x20000 | 13)
+            || retired.Hotkeys.Keys.Any(key => !Enum.IsDefined(key)))
+            return (false, "Settings naming a retired hotkey were not loaded tolerantly.");
+
         File.WriteAllText(path, "{\"SchemaVersion\":999,\"CastSwitchDefaultOn\":false}");
         var futureStore = new SettingsStore(path);
         var future = futureStore.Current;

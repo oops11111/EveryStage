@@ -134,6 +134,10 @@ public sealed class OverlayWindow : Form, IPlaybackOutput
         // there is the tell. Now genuinely a pure z-order-only reassert, matching SWP_NOSIZE's own
         // "don't touch dimensions either" treatment right next to it.
         SetWindowPos(Handle, HWND_TOPMOST, Monitor.Bounds.X, Monitor.Bounds.Y, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // Single z-order authority (FTB flicker): this re-assertion would otherwise pop the live
+        // picture above a held black-field or transition curtain until the curtain's own slower
+        // re-assertion fires. Any showing curtain re-asserts above this window in the same tick.
+        TransitionCurtain.BringShowingToTop();
     }
 
     protected override void Dispose(bool disposing)

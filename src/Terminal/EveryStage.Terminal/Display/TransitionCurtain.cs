@@ -39,18 +39,51 @@ internal sealed class TransitionCurtain : Form
     /// mouse cursor flicker) only then: the curtain is the one layered window it must capture.</summary>
     internal static bool AnyShowing => Volatile.Read(ref _showing) > 0;
 
+    // The currently visible curtains, so the output window can re-assert them above itself in
+    // the same tick as its own topmost re-assertion (see BringShowingToTop). Tracked beside
+    // the _showing count: same visibility transitions, same _counted guard.
+    private static readonly HashSet<TransitionCurtain> _visibleCurtains = new();
+    private static readonly object _visibleCurtainsLock = new();
+
+    /// <summary>Re-asserts every showing curtain above the output window. The overlay and the
+    /// curtains are all topmost windows, so whichever re-asserts last wins the z-order: the
+    /// overlay's 2 s cadence and a held curtain's slower cadence used to alternate, flashing
+    /// the live picture through a held black field. One ordering authority instead — the
+    /// overlay re-asserts, then the showing curtains re-assert above it in the same tick.</summary>
+    internal static void BringShowingToTop()
+    {
+        TransitionCurtain[] showing;
+        lock (_visibleCurtainsLock) showing = _visibleCurtains.ToArray();
+        foreach (var curtain in showing) curtain.BringToTop();
+    }
+
     private bool _counted;
 
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        if (Visible && !_counted) { _counted = true; Interlocked.Increment(ref _showing); }
-        else if (!Visible && _counted) { _counted = false; Interlocked.Decrement(ref _showing); }
+        if (Visible && !_counted)
+        {
+            _counted = true;
+            Interlocked.Increment(ref _showing);
+            lock (_visibleCurtainsLock) _visibleCurtains.Add(this);
+        }
+        else if (!Visible && _counted)
+        {
+            _counted = false;
+            Interlocked.Decrement(ref _showing);
+            lock (_visibleCurtainsLock) _visibleCurtains.Remove(this);
+        }
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
-        if (_counted) { _counted = false; Interlocked.Decrement(ref _showing); }
+        if (_counted)
+        {
+            _counted = false;
+            Interlocked.Decrement(ref _showing);
+            lock (_visibleCurtainsLock) _visibleCurtains.Remove(this);
+        }
         base.OnHandleDestroyed(e);
     }
 
@@ -91,7 +124,9 @@ internal sealed class TransitionCurtain : Form
         _still = null;
     }
 
-    /// <summary>The output window re-asserts top-most every few seconds; keep the curtain above it.</summary>
+    /// <summary>The output window re-asserts top-most every few seconds; keep the curtain above it.
+    /// The overlay re-asserts showing curtains itself right after its own re-assertion
+    /// (<see cref="BringShowingToTop"/>); this stays as the per-curtain call for covers and ramps.</summary>
     public void BringToTop()
     {
         if (IsHandleCreated) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);

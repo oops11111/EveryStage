@@ -136,9 +136,10 @@ internal sealed class FadeToBlackController : IDisposable
 
     private void OnTick(object? sender, EventArgs e)
     {
-        // Held at full black: the output window re-asserts topmost every 2 s, so the curtain
-        // must re-assert above it on a slower cadence or the black sinks behind the output
-        // while the audio stays dimmed. The timer keeps running for exactly this.
+        // Held at full black: the output window re-asserts topmost every 2 s and re-asserts
+        // showing curtains above itself in the same tick (see TransitionCurtain.BringShowingToTop),
+        // so the black can no longer sink behind the output. This slower cadence stays as a
+        // backup for any path that shows the curtain without the overlay re-asserting.
         if (_holding)
         {
             if (DateTime.UtcNow - _lastTopAssert > TimeSpan.FromMilliseconds(1500))
