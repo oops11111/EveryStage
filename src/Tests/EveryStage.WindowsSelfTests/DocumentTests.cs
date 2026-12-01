@@ -1118,6 +1118,16 @@ internal static class DocumentTests
         { Opacity = 0, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), FirstRunGuideEnabled = false };
         window.Show();
         Pump(400);
+        // The take drives the Program engine: the constructor's null playback must be
+        // replaced with a real Program-channel engine on a never-shown overlay, the
+        // TestProgramFailureStatus pattern. Without it _playback stays null, the take
+        // refuses, and the program WaitFor below dereferences a null engine.
+        using var overlay = new OverlayWindow(new MonitorInfo("SELFTEST", new Rectangle(0, 0, 480, 270), false));
+        _ = overlay.Handle; // never shown
+        using var programEngine = new PlaybackEngine(PlaybackChannel.Program, overlay, null,
+            new SettingsStore(Path.Combine(dir, "program-settings.json")), new ScenarioStore(), machine, dir)
+        { Muted = true };
+        window.AttachPlaybackEngine(programEngine);
         var preview = (PlaybackEngine)typeof(MainWindow).GetField("_preview", flags)!.GetValue(window)!;
         var second = (PlaybackEngine)typeof(MainWindow).GetField("_preview2", flags)!.GetValue(window)!;
         var program = (PlaybackEngine)typeof(MainWindow).GetField("_playback", flags)!.GetValue(window)!;
