@@ -522,7 +522,7 @@ public sealed partial class PlaybackEngine : IDisposable
     // device cast can need it before any local video ever plays).
     private VideoContentController VideoController =>
         _videoController ??= new VideoContentController(_videoSurface
-            ?? throw new InvalidOperationException("视频呈现不可用：显卡（D3D11）初始化失败，无法在此窗口播放视频。")) { AudioOutputFactory = _settingsStore.OpenAudioOutput, OutputDim = (float)_outputDim };
+            ?? throw new InvalidOperationException("视频呈现不可用：显卡（D3D11）初始化失败，无法在此窗口播放视频。")) { AudioOutputFactory = _settingsStore.OpenAudioOutput, OutputDim = (float)_outputDim, PictureDim = (float)_pictureDim };
 
     // Same laziness reasoning as VideoController, but there's no shared GPU resource to justify
     // eager construction the way TerminalApplicationContext eagerly builds _videoSurface for a
@@ -569,6 +569,26 @@ public sealed partial class PlaybackEngine : IDisposable
             if (_videoController != null) _videoController.OutputDim = (float)_outputDim;
             if (_audioController != null) _audioController.OutputDim = _outputDim;
             if (_backgroundAudioController != null) _backgroundAudioController.OutputDim = _outputDim;
+        }
+    }
+
+    private double _pictureDim = 1.0;
+
+    /// <summary>Fade-to-black picture level for video this engine plays, 0..1 — the same _dim
+    /// the FTB controller ramps as the audio <see cref="OutputDim"/> and the curtain shade. Only
+    /// the picture travels here: the video controller ramps the swap-chain brightness per
+    /// presented frame (and presents black at 0), because the GDI curtain cannot cover the
+    /// hardware overlay plane video is promoted to. Controllers created later are seeded from
+    /// this value at construction (see the lazy getter above), so a first play during an FTB
+    /// starts blacked. Preview engines never receive it — only the program engine is driven by
+    /// the FTB controller — so preview pictures are unaffected.</summary>
+    public double PictureDim
+    {
+        get => _pictureDim;
+        set
+        {
+            _pictureDim = Math.Clamp(value, 0.0, 1.0);
+            if (_videoController != null) _videoController.PictureDim = (float)_pictureDim;
         }
     }
 

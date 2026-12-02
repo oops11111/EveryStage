@@ -106,20 +106,48 @@ public sealed class VideoSurface : IDisposable
     /// <see cref="Receiving.CastReceiver"/> both call instead of touching <see cref="Presenter"/>
     /// directly — see this class's own doc comment for why calling
     /// <see cref="SwapChainPresenter.PresentFrame"/> without going through this method (or
-    /// concurrently with <see cref="Resize"/>) is unsafe.</summary>
-    public bool PresentFrame(ID3D11Texture2D decodedTexture, int arraySlice, int frameWidth, int frameHeight, bool vsync, CancellationToken cancellationToken = default, int waitMilliseconds = 250)
+    /// concurrently with <see cref="Resize"/>) is unsafe. <paramref name="pictureDim"/> is the
+    /// fade-to-black picture level and only the local-playback caller ever passes below 1;
+    /// device casts keep the default and are unaffected.</summary>
+    public bool PresentFrame(ID3D11Texture2D decodedTexture, int arraySlice, int frameWidth, int frameHeight, bool vsync, CancellationToken cancellationToken = default, int waitMilliseconds = 250, double pictureDim = 1.0)
     {
         lock (_lock)
         {
             if (_disposed) return false; // a late frame during teardown is not an error
             try
             {
-                return Presenter.PresentFrame(decodedTexture, arraySlice, frameWidth, frameHeight, vsync, cancellationToken, waitMilliseconds);
+                return Presenter.PresentFrame(decodedTexture, arraySlice, frameWidth, frameHeight, vsync, cancellationToken, waitMilliseconds, pictureDim);
             }
             catch (SharpGen.Runtime.SharpGenException ex) when (IsDeviceLost(ex.HResult))
             {
                 ReportDeviceRemoved(ex.HResult);
                 throw;
+            }
+        }
+    }
+
+    /// <summary>Presents solid black through this surface's swap chain without a decoded frame —
+    /// the paused-picture blackout (no frames flow while paused). Best-effort: false when the
+    /// surface is disposed, the bounded wait expires, or the present fails (a lost device is
+    /// still reported through <see cref="DeviceRemoved"/>); never throws into the UI-thread
+    /// caller that drives the blackout.</summary>
+    public bool PresentBlack()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            try
+            {
+                return Presenter.PresentBlack();
+            }
+            catch (SharpGen.Runtime.SharpGenException ex) when (IsDeviceLost(ex.HResult))
+            {
+                ReportDeviceRemoved(ex.HResult);
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
     }

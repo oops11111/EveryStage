@@ -63,6 +63,24 @@ public sealed class SwapChainPresenter : IDisposable
     public VideoColorMatrix ColorMatrix { get; set; } = VideoColorMatrix.Auto;
     private VideoColorMatrix _appliedColorMatrix;
 
+    // Fade-to-black at the source (DEV-18 follow-up): the Brightness image filter, applied by the
+    // video processor on the same blit that presents the frame, so the darkening travels through
+    // this same swap chain — including any hardware overlay plane DWM promotes it to — where the
+    // GDI curtain cannot reach. _brightnessRange is the driver's reported range (null when the
+    // filter is unsupported, the range is degenerate, or a filter call was rejected); the applied
+    // state is reconciled per frame so a caller that never dims (device casts) always leaves the
+    // filter disabled again, and a rebuilt processor starts from unknown state.
+    private VideoProcessorFilterRange? _brightnessRange;
+    private bool _brightnessFilterBroken;
+    private bool _brightnessStateKnown;
+    private bool _brightnessApplied;
+    private int _brightnessAppliedLevel;
+
+    // Render-target view over the current back buffer, created lazily on the first blackout
+    // present and dropped on every Resize (the back buffer is recreated there). Clearing through
+    // it is how a solid-black frame is presented without a decoded texture (paused picture).
+    private ID3D11RenderTargetView? _blackoutView;
+
     /// <summary>Applied on every <see cref="PresentFrame"/>; safe to change between frames.</summary>
     public VideoScaleMode ScaleMode { get; set; } = VideoScaleMode.Stretch;
 
@@ -141,6 +159,9 @@ public sealed class SwapChainPresenter : IDisposable
         if (width <= 0 || height <= 0) return;
         _outputView?.Dispose();
         _outputView = null;
+        _blackoutView?.Dispose();
+        _blackoutView = null;
+        _brightnessStateKnown = false;
         _backBuffer.Dispose();
 
         // The HRESULT used to be discarded although this method has already let go of the back buffer and
@@ -172,21 +193,28 @@ public sealed class SwapChainPresenter : IDisposable
     /// <summary>
     /// Blits one decoded frame (an NV12 texture-array slot from the DXVA decoder pool, identified
     /// by <paramref name="arraySlice"/>) directly onto the current back buffer, then presents.
+    /// <paramref name="pictureDim"/> is the fade-to-black picture level (1 = full picture, 0 =
+    /// black): above 0 the frame is blitted with the Brightness filter ramped to that level; at
+    /// 0 a solid-black frame is presented through this same swap chain instead of the frame, so
+    /// the hold is black at the plane level. Callers that never dim pass the default and see no
+    /// change: the filter is reconciled to disabled and no extra present is issued.
     /// </summary>
-    public bool PresentFrame(ID3D11Texture2D decodedTexture, int arraySlice, int frameWidth, int frameHeight, bool vsync, CancellationToken cancellationToken = default, int waitMilliseconds = 250)
+    public bool PresentFrame(ID3D11Texture2D decodedTexture, int arraySlice, int frameWidth, int frameHeight, bool vsync, CancellationToken cancellationToken = default, int waitMilliseconds = 250, double pictureDim = 1.0)
     {
         // Bound the wait: an occluded/minimized output must not prevent stop or resize indefinitely.
-        if (_frameReady != null)
-        {
-            bool ready = cancellationToken.CanBeCanceled
-                ? WaitHandle.WaitAny(new[] { _frameReady, cancellationToken.WaitHandle }, waitMilliseconds) == 0
-                : _frameReady.WaitOne(waitMilliseconds);
-            if (!ready || cancellationToken.IsCancellationRequested) return false;
-        }
+        if (!WaitForPresentReady(cancellationToken, waitMilliseconds)) return false;
         if (_pendingResizeFailure is { } resizeFailure)
         {
             _pendingResizeFailure = null;
             resizeFailure.CheckError();
+        }
+        if (pictureDim <= 0.0)
+        {
+            // Fully black: skip the blit entirely — the decoded texture is released by the caller —
+            // and present black through this same swap chain, so the hold cannot flash the frame
+            // back whatever the driver reports as its darkest brightness.
+            PresentBlackout(vsync);
+            return true;
         }
         EnsureProcessor(frameWidth, frameHeight);
 
@@ -201,6 +229,7 @@ public sealed class SwapChainPresenter : IDisposable
         var (sourceRect, destRect) = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight);
         _videoContext.VideoProcessorSetStreamSourceRect(_processor!, 0, true, sourceRect);
         _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destRect);
+        ApplyBrightnessFilter(pictureDim);
         _videoContext.VideoProcessorBlt(_processor!, _outputView!, 0, 1, new[] { stream });
 
         // Result checked, not discarded. Vortice returns the HRESULT rather than throwing, so the
@@ -212,6 +241,91 @@ public sealed class SwapChainPresenter : IDisposable
         // still passes through untouched.
         _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError();
         return true;
+    }
+
+    /// <summary>Presents solid black through this same swap chain without needing a decoded frame.
+    /// The paused-picture path uses it (no frames flow while paused) and the fully-black hold is
+    /// the same present. False when the bounded frame wait expired or was cancelled; GPU failures
+    /// throw exactly like <see cref="PresentFrame"/>'s, for the caller to classify.</summary>
+    public bool PresentBlack(bool vsync = true, CancellationToken cancellationToken = default, int waitMilliseconds = 250)
+    {
+        if (!WaitForPresentReady(cancellationToken, waitMilliseconds)) return false;
+        if (_pendingResizeFailure is { } resizeFailure)
+        {
+            _pendingResizeFailure = null;
+            resizeFailure.CheckError();
+        }
+        PresentBlackout(vsync);
+        return true;
+    }
+
+    /// <summary>Bounds the wait on the frame-latency waitable object: an occluded/minimized output
+    /// must not prevent stop or resize indefinitely. False when the wait expired or was cancelled.</summary>
+    private bool WaitForPresentReady(CancellationToken cancellationToken, int waitMilliseconds)
+    {
+        if (_frameReady == null) return true;
+        bool ready = cancellationToken.CanBeCanceled
+            ? WaitHandle.WaitAny(new[] { _frameReady, cancellationToken.WaitHandle }, waitMilliseconds) == 0
+            : _frameReady.WaitOne(waitMilliseconds);
+        return ready && !cancellationToken.IsCancellationRequested;
+    }
+
+    /// <summary>Clears the current back buffer to black and presents it. The buffer is what the
+    /// overlay plane scans out, so this black reaches the screen by the same path as the video.</summary>
+    private void PresentBlackout(bool vsync)
+    {
+        _blackoutView ??= _gpu.Device.CreateRenderTargetView(_backBuffer, null);
+        _gpu.ImmediateContext.ClearRenderTargetView(_blackoutView, new Color4(0f, 0f, 0f, 1f));
+        _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError();
+    }
+
+    /// <summary>Reconciles the Brightness filter to <paramref name="pictureDim"/>: enabled with the
+    /// mapped level while dimming, disabled again at full picture. Only issues the context call
+    /// when the applied state actually changes, so steady full-picture frames cost nothing extra
+    /// and the path is pixel-identical to before. A rejected call disables the ramp for this
+    /// presenter (sticky): playback never fails over the fade, and the fully-black present at
+    /// level 0 still holds black.</summary>
+    private void ApplyBrightnessFilter(double pictureDim)
+    {
+        if (_brightnessRange is not { } range) return;
+        bool enable = pictureDim < 1.0;
+        int level = enable ? VideoDimming.BrightnessLevel(pictureDim, range.Minimum, range.Default, range.Multiplier) : 0;
+        if (_brightnessStateKnown && _brightnessApplied == enable && (!enable || _brightnessAppliedLevel == level)) return;
+        try
+        {
+            _videoContext.VideoProcessorSetStreamFilter(_processor!, 0, VideoProcessorFilter.Brightness, enable, level);
+            _brightnessApplied = enable;
+            _brightnessAppliedLevel = level;
+            _brightnessStateKnown = true;
+        }
+        catch (Exception)
+        {
+            _brightnessRange = null;
+            _brightnessFilterBroken = true;
+            _brightnessStateKnown = false;
+        }
+    }
+
+    /// <summary>Queries whether this driver's video processor supports the Brightness filter and
+    /// what range it reports. Runs once per processor incarnation; any failure (or a degenerate
+    /// range) leaves the ramp unsupported and the per-frame path falls back to presenting black
+    /// once the level reaches 0 — the ramp degrades to a cut, never to a failure.</summary>
+    private void QueryBrightnessSupport()
+    {
+        _brightnessRange = null;
+        _brightnessStateKnown = false;
+        if (_brightnessFilterBroken) return;
+        try
+        {
+            var caps = _enumerator!.VideoProcessorCaps;
+            if (!caps.FilterCaps.HasFlag(VideoProcessorFilterCaps.Brightness)) return;
+            var range = _enumerator.GetVideoProcessorFilterRange(VideoProcessorFilter.Brightness);
+            if (range.Maximum > range.Minimum && range.Multiplier != 0f) _brightnessRange = range;
+        }
+        catch (Exception)
+        {
+            _brightnessRange = null;
+        }
     }
 
     /// <summary>Source/destination rectangles for <paramref name="mode"/>. Pure and public so the
@@ -288,6 +402,10 @@ public sealed class SwapChainPresenter : IDisposable
         _videoContext.VideoProcessorSetOutputColorSpace(_processor, new VideoProcessorColorSpace { RGB_Range = 0 }); // 0-255
         _appliedColorMatrix = ColorMatrix;
 
+        // A new processor starts with no filter state: (re)query whether its Brightness filter
+        // can carry the fade-to-black ramp, and forget whatever the old processor had applied.
+        QueryBrightnessSupport();
+
         // The enumerator now exists; (re)build the output view that CreateOutputView() deferred
         // in the constructor (and after every Resize()) while _enumerator was still null.
         _outputView?.Dispose();
@@ -322,6 +440,7 @@ public sealed class SwapChainPresenter : IDisposable
     public void Dispose()
     {
         _frameReady?.Dispose();
+        _blackoutView?.Dispose();
         _outputView?.Dispose();
         _processor?.Dispose();
         _enumerator?.Dispose();
