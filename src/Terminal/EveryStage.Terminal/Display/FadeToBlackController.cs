@@ -16,6 +16,10 @@ namespace EveryStage.Terminal.Display;
 /// 2 s); a toggle mid-ramp reverses from the current level over the proportional remainder, so
 /// the picture never jumps. The dim multiplies volume/fade/mute — it never writes a volume or a
 /// mute flag — so a stopped channel stays stopped and the restore returns the exact levels.
+/// The same _dim also drives <see cref="PlaybackEngine.PictureDim"/>: video blacks at the source
+/// (brightness ramp through the same swap chain, black present at 0), because the curtain — a GDI
+/// layered window — cannot cover the hardware overlay plane video is promoted to. The curtain is
+/// kept for documents and pictures, which are GDI content it does cover.
 ///
 /// Gating lives in the host (<see cref="MainWindow.ToggleFadeToBlack"/>): this controller assumes
 /// it is only toggled while local media is on air. <see cref="Reset"/> is synchronous and total:
@@ -159,7 +163,11 @@ internal sealed class FadeToBlackController : IDisposable
     {
         if (_curtain != null) _curtain.Black = (float)(1.0 - _dim);
         var program = _program();
-        if (program != null) program.OutputDim = _dim;
+        if (program != null)
+        {
+            program.OutputDim = _dim;
+            program.PictureDim = _dim;
+        }
         var music = _music();
         if (music != null) music.OutputDim = _dim;
     }
@@ -211,7 +219,11 @@ internal sealed class FadeToBlackController : IDisposable
         _startDim = 1.0;
         _targetDim = 1.0;
         var program = _program();
-        if (program != null) program.OutputDim = 1.0;
+        if (program != null)
+        {
+            program.OutputDim = 1.0;
+            program.PictureDim = 1.0;
+        }
         var music = _music();
         if (music != null) music.OutputDim = 1.0;
         if (wasActive) Changed?.Invoke();

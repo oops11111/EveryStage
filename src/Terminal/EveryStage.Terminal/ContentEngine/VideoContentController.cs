@@ -79,6 +79,44 @@ public sealed class VideoContentController : IDisposable
         set { _outputDim = Math.Clamp(value, 0f, 1f); ApplyVolume(); }
     }
 
+    // Fade-to-black picture level, 1 = full picture, 0 = black. Written on the UI thread by the
+    // FTB ramp, read on the playback thread once per presented frame. It is the same _dim that
+    // drives the GDI curtain and the audio dim — the single source of truth for the fade — but it
+    // travels a separate path into the picture: the swap-chain brightness ramp (see
+    // SwapChainPresenter), because the curtain cannot cover the hardware overlay plane.
+    private volatile float _pictureDim = 1f;
+
+    // True while the swap chain currently holds a blacked frame (a fully-black present, or the
+    // paused blackout). The restore-while-paused path reads it: with no frames flowing, only a
+    // re-seek can bring the paused frame back.
+    private volatile bool _videoBlacked;
+
+    /// <summary>Fade-to-black picture level, 0..1. While playing, the next presented frame picks
+    /// it up. While paused, no frames flow: reaching 0 presents black through the swap chain at
+    /// once, and returning to 1 re-seeks to the paused position so the paused frame comes back
+    /// (still paused — a seek keeps the paused state and shows the frame at the new position).
+    /// Best-effort throughout: a failed black present or re-seek leaves the picture as it was
+    /// rather than failing the fade, and the next play/seek recovers it.</summary>
+    public float PictureDim
+    {
+        get => _pictureDim;
+        set
+        {
+            float dim = Math.Clamp(value, 0f, 1f);
+            if (dim == _pictureDim) return;
+            _pictureDim = dim;
+            if (_source == null || !_paused) return;
+            if (dim <= 0f)
+            {
+                if (_surface.PresentBlack()) _videoBlacked = true;
+            }
+            else if (dim >= 1f && _videoBlacked)
+            {
+                TrySeekTo(Position);
+            }
+        }
+    }
+
     // Silent continuation (audit A-24/B-20): when the audio output cannot be opened, or dies mid-play,
     // the video keeps going on the wall clock, which then starts at _wallBaseTicks (the audio clock's
     // last good position) instead of 0. _audioNote says why there is no sound.
@@ -200,6 +238,7 @@ public sealed class VideoContentController : IDisposable
             FramesPresented = 0;
             FramesDropped = 0;
             MaxAbsAvSkewMilliseconds = 0;
+            _videoBlacked = false;
             _paused = startPaused;
 
             if (startAt > TimeSpan.Zero && source.TrySeek(startAt)) _clockBaseTicks = startAt.Ticks;
@@ -265,6 +304,7 @@ public sealed class VideoContentController : IDisposable
         _clockBaseTicks = 0;
         _seekTargetTicks = 0;
         _paused = false;
+        _videoBlacked = false;
         _audioNote = null;
         _performanceNote = null;
     }
@@ -546,11 +586,17 @@ public sealed class VideoContentController : IDisposable
 
             void PresentFrame(DecodedVideoFrame f, long skewTicks, AudioPlaybackClock? clock)
             {
-                if (!_surface.PresentFrame(f.Texture, f.ArraySlice, f.Width, f.Height, vsync: true, token))
+                // Capture the level this present actually uses: _pictureDim can move on the UI
+                // thread mid-present, and _videoBlacked must say what is on the swap chain now,
+                // or a pause landing between a black present and the next frame would lose the
+                // restore-while-paused re-seek.
+                float presentedDim = _pictureDim;
+                if (!_surface.PresentFrame(f.Texture, f.ArraySlice, f.Width, f.Height, vsync: true, token, pictureDim: presentedDim))
                 {
                     if (!token.IsCancellationRequested) FramesDropped++;
                     return;
                 }
+                _videoBlacked = presentedDim <= 0f;
                 sinceLastPresent.Restart();
                 FramesPresented++;
                 if (clock != null && clockStarted && !_audioLost)

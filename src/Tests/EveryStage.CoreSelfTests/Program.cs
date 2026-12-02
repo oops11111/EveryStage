@@ -1,4 +1,5 @@
 using EveryStage.Discovery;
+using EveryStage.Rendering;
 using EveryStage.Transport;
 using EveryStage.Terminal.Data;
 using EveryStage.Terminal.Devices;
@@ -37,6 +38,7 @@ await RunAsync("Device identity persistence", () =>
 await RunAsync("Output state machine", () => Task.FromResult(TestOutputStateMachine()));
 await RunAsync("Media queue navigation", () => Task.FromResult(TestMediaQueue()));
 await RunAsync("Settings migration", () => Task.FromResult(TestSettingsMigration()));
+await RunAsync("Video FTB brightness mapping", () => Task.FromResult(TestVideoDimming()));
 await RunAsync("Pre-show check: missing, unsupported and spreadsheet files are found; good files pass", () =>
 {
     string dir = Path.Combine(Path.GetTempPath(), "EveryStage-PreShow-" + Guid.NewGuid().ToString("N"));
@@ -963,6 +965,27 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
     {
         Directory.Delete(directory, recursive: true);
     }
+}
+
+(bool, string?) TestVideoDimming()
+{
+    // Driver range as D3D11 usually reports brightness: -100..100, default 0, multiplier 1.
+    if (VideoDimming.BrightnessLevel(1.0, -100f, 0f, 1f) != 0) return (false, "Full picture must map to the default level.");
+    if (VideoDimming.BrightnessLevel(0.0, -100f, 0f, 1f) != -100) return (false, "Black must map to the minimum level.");
+    if (VideoDimming.BrightnessLevel(0.5, -100f, 0f, 1f) != -50) return (false, "Half dim must map halfway to the minimum.");
+    if (VideoDimming.BrightnessLevel(0.25, -100f, 0f, 1f) != -75) return (false, "Quarter dim must map three-quarters dark.");
+    // Multiplier: Actual = Set x Multiplier, so the set level divides by it.
+    if (VideoDimming.BrightnessLevel(0.5, -100f, 0f, 2f) != -25) return (false, "Multiplier 2 must halve the set level.");
+    if (VideoDimming.BrightnessLevel(0.5, -100f, 0f, 0.5f) != -100) return (false, "Multiplier 0.5 must double the set level.");
+    // A non-zero default: full picture keeps it, black still reaches the minimum.
+    if (VideoDimming.BrightnessLevel(1.0, -80f, 10f, 1f) != 10) return (false, "Full picture must keep a non-zero default.");
+    if (VideoDimming.BrightnessLevel(0.0, -80f, 10f, 1f) != -80) return (false, "Black must reach the minimum from a non-zero default.");
+    // Out-of-range dims clamp; fractional levels round away from zero.
+    if (VideoDimming.BrightnessLevel(2.0, -100f, 0f, 1f) != 0) return (false, "Dim above 1 must clamp to full picture.");
+    if (VideoDimming.BrightnessLevel(-1.0, -100f, 0f, 1f) != -100) return (false, "Dim below 0 must clamp to black.");
+    if (VideoDimming.BrightnessLevel(1.0 / 3.0, -100f, 0f, 1f) != -67) return (false, "Fractional levels must round away from zero.");
+    if (VideoDimming.BrightnessLevel(0.5, -100f, 0f, 0f) != 0) return (false, "Zero multiplier must map to 0 (unsupported range).");
+    return (true, null);
 }
 
 (bool, string?) TestPdfViewport()

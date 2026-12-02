@@ -31,6 +31,7 @@
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Documents\PdfViewport.cs" Link="Terminal\PdfViewport.cs" />
     <Compile Include="..\..\Shared\EveryStage.Rendering\Audio\PcmDownmix.cs" Link="Rendering\PcmDownmix.cs" />
     <Compile Include="..\..\Shared\EveryStage.Rendering\Audio\PcmConverter.cs" Link="Rendering\PcmConverter.cs" />
+    <Compile Include="..\..\Shared\EveryStage.Rendering\VideoDimming.cs" Link="Rendering\VideoDimming.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Data\Enums.cs" Link="Terminal\Enums.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\StateMachine\OutputStateMachine.cs" Link="Terminal\OutputStateMachine.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Playback\PlaybackQueueNavigator.cs" Link="Terminal\PlaybackQueueNavigator.cs" />
