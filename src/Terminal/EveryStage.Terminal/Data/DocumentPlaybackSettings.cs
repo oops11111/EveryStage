@@ -60,6 +60,13 @@ public sealed class DocumentPlaybackSettings
     /// <summary>Presentation: keep this deck's own page transitions even when 设置 unifies them.</summary>
     public bool KeepOriginalTransitions { get; set; }
 
+    /// <summary>The effective keep-original-transitions value for <paramref name="file"/>: its
+    /// saved value when it has saved settings, otherwise <paramref name="app"/>'s default for
+    /// files with none. Reading the property directly on a fresh
+    /// <see cref="DocumentPlaybackSettings"/> would ignore the default.</summary>
+    public static bool EffectiveKeepOriginalTransitions(MediaFile? file, AppSettings app) =>
+        file?.Document?.KeepOriginalTransitions ?? app.KeepOriginalTransitionsByDefault;
+
     public DocumentPlaybackSettings Clone() => (DocumentPlaybackSettings)MemberwiseClone();
 
     public PdfViewportState InitialPdfState() => new(

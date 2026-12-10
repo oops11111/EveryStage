@@ -52,6 +52,7 @@ public sealed class SettingsPanel : UserControl
     private readonly CheckBox _keepMorph;
     private readonly CheckBox _keepAutoAdvance;
     private readonly CheckBox _transitionOnBlack;
+    private readonly CheckBox _keepOriginalByDefault;
     private readonly ComboBox _completionComboBox;
     private readonly CheckBox _httpControlCheckbox;
     private readonly ComboBox _castClick;
@@ -258,6 +259,7 @@ public sealed class SettingsPanel : UserControl
         _keepMorph = new CheckBox { Text = "保留", AutoSize = true, Checked = settings.KeepMorphTransitions };
         _keepAutoAdvance = new CheckBox { Text = "保留", AutoSize = true, Checked = settings.KeepAutoAdvanceTransitions };
         _transitionOnBlack = new CheckBox { Text = "使用", AutoSize = true, Checked = settings.TransitionOnBlackScreen };
+        _keepOriginalByDefault = new CheckBox { Text = "保留", AutoSize = true, Checked = settings.KeepOriginalTransitionsByDefault };
         var slides = Section("PPT 翻页过场", "下次翻页生效", UiForegroundRole.Accent);
         slides.AddRow("转场来源", "统一后，所有演示文稿的翻页动画一致（静态幻灯片和大屏原生放映都适用）；单个文件仍可在「文档播放设置」里改回原转场",
             null, null, _slideTransitionSource);
@@ -265,6 +267,7 @@ public sealed class SettingsPanel : UserControl
         slides.AddRow("「平滑（Morph）」转场的页面", "平滑转场让同一物体在两页之间移动，属于内容本身，替换后画面会跳变", null, null, _keepMorph);
         slides.AddRow("自动换片的页面", "PPT 里设置了「N 秒后自动换片」的页，换页时机无法提前得知，保留原转场更自然", null, null, _keepAutoAdvance);
         slides.AddRow("黑屏 / 白屏切换", "按黑屏、白屏和恢复时，也用所选动画过渡", null, null, _transitionOnBlack);
+        slides.AddRow("新文件默认保留原转场", "没有在「文档播放设置」里单独改过的文件，默认保留 PPT 自带的翻页转场；已单独设置过的文件按自己的设置来", null, null, _keepOriginalByDefault);
         slides.AddNote("页内动画（逐条出现的文字、图表）不受影响，仍按原 PPT 播放。");
         _slideTransitionSectionIndex = sections.IndexOf(slides); // DEV-05 jump target
 
@@ -474,6 +477,7 @@ public sealed class SettingsPanel : UserControl
         _keepMorph.CheckedChanged += (_, _) => Commit(s => s.KeepMorphTransitions = _keepMorph.Checked, "平滑转场设置");
         _keepAutoAdvance.CheckedChanged += (_, _) => Commit(s => s.KeepAutoAdvanceTransitions = _keepAutoAdvance.Checked, "自动换片设置");
         _transitionOnBlack.CheckedChanged += (_, _) => Commit(s => s.TransitionOnBlackScreen = _transitionOnBlack.Checked, "黑屏 / 白屏过场");
+        _keepOriginalByDefault.CheckedChanged += (_, _) => Commit(s => s.KeepOriginalTransitionsByDefault = _keepOriginalByDefault.Checked, "新文件默认保留原转场");
     }
 
     private void CommitStayDuration()
@@ -552,6 +556,7 @@ public sealed class SettingsPanel : UserControl
             _keepMorph.Checked = settings.KeepMorphTransitions;
             _keepAutoAdvance.Checked = settings.KeepAutoAdvanceTransitions;
             _transitionOnBlack.Checked = settings.TransitionOnBlackScreen;
+            _keepOriginalByDefault.Checked = settings.KeepOriginalTransitionsByDefault;
             _httpControlCheckbox.Checked = settings.HttpControlEnabled;
             _castClick.SelectedIndex = settings.ClickTakesToAir ? 1 : 0;
             _goLiveFade.Value = Math.Clamp(settings.GoLiveFadeMilliseconds, 0, 2000);

@@ -871,7 +871,7 @@ public sealed partial class PlaybackEngine
     private SlideTransitionSpec? SlideTransitionFor(MediaFile file)
     {
         var settings = _settingsStore.Current;
-        if (!settings.UnifySlideTransitions || file.Document?.KeepOriginalTransitions == true) return null;
+        if (!settings.UnifySlideTransitions || DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(file, settings)) return null;
         return SlideTransitionSpec.From(settings);
     }
 
