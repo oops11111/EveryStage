@@ -143,6 +143,7 @@ await RunAsync("DEV-16 decode observations: software-only badge needs software e
 }
 await RunAsync("PDF viewport layout (resize keeps content position)", () => Task.FromResult(TestPdfViewport()));
 await RunAsync("Document playback settings persist and clone", () => Task.FromResult(TestDocumentSettings()));
+await RunAsync("Keep-original-transitions default applies only without saved settings", () => Task.FromResult(TestEffectiveKeepOriginalTransitions()));
 await RunAsync("Multichannel PCM folds to stereo without clipping (5.1 / 7.1 / quad)", () => Task.FromResult(TestPcmDownmix()));
 await RunAsync("PCM converts a mid-stream format change back to the clock format (A-25)", () => Task.FromResult(TestPcmConverter()));
 await RunAsync("RTP idle gap timeout", TestIdleGapTimeout);
@@ -1064,6 +1065,19 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
         return (true, null);
     }
     finally { Directory.Delete(directory, recursive: true); }
+}
+
+(bool, string?) TestEffectiveKeepOriginalTransitions()
+{
+    var off = new AppSettings();
+    var on = new AppSettings { KeepOriginalTransitionsByDefault = true };
+    static MediaFile FileWith(DocumentPlaybackSettings? document) => new() { SourcePath = @"C:\docs\deck.pptx", Kind = MediaKind.Document, Document = document };
+    if (DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(null, off)) return (false, "Null file with the default off must not keep original transitions.");
+    if (!DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(null, on)) return (false, "Null file with the default on must keep original transitions.");
+    if (!DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(null), on)) return (false, "File without saved settings must follow the default.");
+    if (DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(new DocumentPlaybackSettings { KeepOriginalTransitions = false }), on)) return (false, "A saved opt-out must win over the default on.");
+    if (!DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(new DocumentPlaybackSettings { KeepOriginalTransitions = true }), off)) return (false, "A saved opt-in must win over the default off.");
+    return (true, null);
 }
 
 (bool, string?) TestPcmDownmix()

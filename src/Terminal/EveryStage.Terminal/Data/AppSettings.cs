@@ -124,6 +124,13 @@ public sealed class AppSettings
     /// <summary>Slides that advance on a timer keep their own transition (the change cannot be anticipated).</summary>
     public bool KeepAutoAdvanceTransitions { get; set; } = true;
 
+    /// <summary>Files with no saved <see cref="DocumentPlaybackSettings"/> keep their own page
+    /// transitions instead of the unified one (see
+    /// <see cref="DocumentPlaybackSettings.EffectiveKeepOriginalTransitions"/>). Off by default:
+    /// flipping the look of every untouched deck is an explicit opt-in; a file with a saved
+    /// value always keeps that value.</summary>
+    public bool KeepOriginalTransitionsByDefault { get; set; }
+
     /// <summary>Black / white screen and back also use the slide transition.</summary>
     public bool TransitionOnBlackScreen { get; set; }
 
