@@ -85,6 +85,29 @@ internal sealed class FadeToBlackController : IDisposable
         Changed?.Invoke();
     }
 
+    /// <summary>Black at once, no ramp: the curtain covers the screen at full black and the dims
+    /// drop to 0 immediately. For the emergency-stop path during a passthrough handoff — the
+    /// show must be hidden before the (possibly wedged) COM session is torn down, and a fade
+    /// would leave the live show visible while the stop waits. The state left behind is exactly
+    /// the held-black state <see cref="FadeOut"/> reaches, so a later <see cref="Reset"/> (the
+    /// stop sequence's tail) or <see cref="Toggle"/> (restore) behaves the same. No screen to
+    /// cover (bounds unknown) leaves everything untouched, like <see cref="FadeOut"/>.</summary>
+    public void CoverNow()
+    {
+        if (_disposed) return;
+        if (!CaptureStill(black: 1f)) return;
+        _active = true;
+        _dim = 0.0;
+        _startDim = 0.0;
+        _targetDim = 0.0;
+        ApplyDim();
+        _holding = true;
+        _lastTopAssert = DateTime.UtcNow;
+        _curtain?.BringToTop();
+        _timer.Start(); // hold-mode re-assertion only (see OnTick)
+        Changed?.Invoke();
+    }
+
     private void Restore()
     {
         // Re-capture first: the show moved on underneath the frozen still, and the reveal must

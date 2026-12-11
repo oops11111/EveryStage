@@ -36,6 +36,9 @@ public sealed partial class PlaybackEngine
         {
             PrewarmActivityConversions(activity);
             OfficeSessions.ReleaseParkedSession();
+            OfficeSessions.ReleasePrewarmedShow();
+            OfficeSessions.ReleasePrewarmedDocuments();
+            PrewarmActivityPassthroughDocuments(activity);
         }
         return PlayFile(file, trigger);
     }
@@ -178,6 +181,9 @@ public sealed partial class PlaybackEngine
                 _currentFileIndex = activity.Files.IndexOf(candidate);
                 PrewarmActivityConversions(activity);
                 OfficeSessions.ReleaseParkedSession();
+                OfficeSessions.ReleasePrewarmedShow();
+                OfficeSessions.ReleasePrewarmedDocuments();
+                PrewarmActivityPassthroughDocuments(activity);
                 PlayFile(candidate, PlaybackTrigger.ActivityAuto);
                 return true;
             }

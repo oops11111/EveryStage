@@ -127,6 +127,22 @@ public static class OfficeInstallation
     /// captured) while moved behind the Program output; WPS Presentation second.</summary>
     public static OfficeSuite? PickPresentation() =>
         IsRegistered(PowerPoint) ? OfficeSuite.MicrosoftOffice : IsRegistered(WpsPresentation) ? OfficeSuite.Wps : null;
+
+    /// <summary>Slide-show engine for a passthrough show: the preferred suite when installed,
+    /// otherwise the other one. Auto prefers WPS — passthrough is built around WPS's presenter
+    /// view; PowerPoint is the fallback, not the other way round.</summary>
+    public static OfficeSuite? PickPassthroughSuite(PassthroughSuitePreference preference)
+    {
+        bool wps = IsRegistered(WpsPresentation), office = IsRegistered(PowerPoint);
+        return preference switch
+        {
+            PassthroughSuitePreference.Wps when wps => OfficeSuite.Wps,
+            PassthroughSuitePreference.MicrosoftOffice when office => OfficeSuite.MicrosoftOffice,
+            _ when wps => OfficeSuite.Wps,
+            _ when office => OfficeSuite.MicrosoftOffice,
+            _ => null,
+        };
+    }
 }
 
 /// <summary>
@@ -436,9 +452,11 @@ internal sealed class OfficeApplicationController
         _document!.Slides(slide).Export(path, "PNG", width, height);
 
     /// <summary>Starts a full-screen slide show at <paramref name="startSlide"/> and moves its window to
-    /// <paramref name="bounds"/>, below other windows (it is captured, never shown directly). Returns the
-    /// show window.</summary>
-    public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds)
+    /// <paramref name="bounds"/>, below other windows (it is captured, never shown directly), unless
+    /// <paramref name="directToScreen"/> — the passthrough show: the presenter view is turned on and
+    /// the show window is put topmost on the extended display, in front of everything there, so the
+    /// audience sees the application itself. Returns the show window.</summary>
+    public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool directToScreen = false)
     {
         var before = ProcessWindows();
         var operatorWindow = NativeMethods.GetForegroundWindow();
@@ -446,7 +464,7 @@ internal sealed class OfficeApplicationController
         {
             dynamic settings = _document!.SlideShowSettings;
             settings.ShowType = 1; // ppShowTypeSpeaker: full screen (the windowed "browse" show does not render reliably)
-            try { settings.ShowPresenterView = 0; } catch (Exception) { }
+            try { settings.ShowPresenterView = directToScreen ? -1 : 0; } catch (Exception) { }
             int count = Math.Max(1, SlideCount);
             int first = Math.Clamp(startSlide, 1, count);
             try { settings.RangeType = 2; settings.StartingSlide = first; settings.EndingSlide = Math.Clamp(endSlide ?? count, first, count); } catch (Exception) { } // ppShowSlideRange
@@ -476,7 +494,8 @@ internal sealed class OfficeApplicationController
             if (show == IntPtr.Zero) Thread.Sleep(100);
         }
         if (show == IntPtr.Zero) throw Fail(OfficeStage.GetWindow, "放映已启动，但找不到放映窗口。");
-        PlaceShowWindow(show, bounds);
+        if (directToScreen) PlaceShowWindowDirect(show, bounds);
+        else PlaceShowWindow(show, bounds);
         // The show grabbed the foreground: hand it back to the operator (EveryStage).
         if (operatorWindow != IntPtr.Zero) NativeMethods.SetForegroundWindow(operatorWindow);
         return show;
@@ -514,6 +533,13 @@ internal sealed class OfficeApplicationController
         NativeMethods.SetWindowPos(show, NativeMethods.HWND_NOTOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height, NativeMethods.SWP_NOACTIVATE);
         NativeMethods.SetWindowPos(show, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
     }
+
+    /// <summary>Passthrough placement: the show window covers the extended display and stays above
+    /// every other window there, without taking the keyboard focus (the operator drives the show
+    /// from the presenter view). Never sent to the bottom: a passthrough show that sinks behind
+    /// the Terminal's own output window is invisible to the audience.</summary>
+    public static void PlaceShowWindowDirect(IntPtr show, Rectangle bounds) =>
+        NativeMethods.SetWindowPos(show, NativeMethods.HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height, NativeMethods.SWP_NOACTIVATE);
 
     private HashSet<IntPtr> ProcessWindows()
     {

@@ -402,6 +402,7 @@ public sealed partial class ActivitiesPanel
         _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Auto, "自动（有动画/转场/媒体时原生放映）"));
         _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Native, "原生放映"));
         _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Static, "静态幻灯片"));
+        _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Passthrough, "本地直通"));
         _detailDocModeCombo.SelectedIndexChanged += (_, _) => CommitDetailDocument(s => s.PresentationMode = SelectedDocMode());
         ConfigureSeconds(_detailDocStartPage, 1, 10000);
         _detailDocStartPage.Leave += (_, _) => CommitDetailDocument(s => s.StartPage = (int)_detailDocStartPage.Value);
@@ -441,7 +442,7 @@ public sealed partial class ActivitiesPanel
         _detailDocNote.Width = 256;
         _detailDocNote.Height = 30;
         ModernUi.SetForegroundRole(_detailDocNote, UiForegroundRole.Muted);
-        _detailDocNote.Text = "静态幻灯片不保留动画、转场和嵌入音视频；未安装 PowerPoint/WPS 时自动使用静态模式。";
+        _detailDocNote.Text = "静态幻灯片不保留动画、转场和嵌入音视频；未安装 PowerPoint/WPS 时自动使用静态模式。本地直通：由 WPS/PowerPoint 直接在扩展屏上放映（需在设置里打开直通总开关），终端机不采集画面，翻页在演讲者视图里，内嵌音频淡出做不到。";
         _detailSlideTransitionButton.Text = "统一翻页过场设置...";
         _detailSlideTransitionButton.Dock = DockStyle.Fill;
         _detailSlideTransitionButton.Height = 30;

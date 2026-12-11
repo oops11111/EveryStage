@@ -144,6 +144,8 @@ await RunAsync("DEV-16 decode observations: software-only badge needs software e
 await RunAsync("PDF viewport layout (resize keeps content position)", () => Task.FromResult(TestPdfViewport()));
 await RunAsync("Document playback settings persist and clone", () => Task.FromResult(TestDocumentSettings()));
 await RunAsync("Keep-original-transitions default applies only without saved settings", () => Task.FromResult(TestEffectiveKeepOriginalTransitions()));
+await RunAsync("Passthrough mode resolves only with the master switch and a suite", () => Task.FromResult(TestEffectivePresentationMode()));
+await RunAsync("Passthrough settings persist with defaults off / preheat on", () => Task.FromResult(TestPassthroughSettings()));
 await RunAsync("Multichannel PCM folds to stereo without clipping (5.1 / 7.1 / quad)", () => Task.FromResult(TestPcmDownmix()));
 await RunAsync("PCM converts a mid-stream format change back to the clock format (A-25)", () => Task.FromResult(TestPcmConverter()));
 await RunAsync("RTP idle gap timeout", TestIdleGapTimeout);
@@ -1078,6 +1080,56 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
     if (DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(new DocumentPlaybackSettings { KeepOriginalTransitions = false }), on)) return (false, "A saved opt-out must win over the default on.");
     if (!DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(new DocumentPlaybackSettings { KeepOriginalTransitions = true }), off)) return (false, "A saved opt-in must win over the default off.");
     return (true, null);
+}
+
+(bool, string?) TestEffectivePresentationMode()
+{
+    // The combo index-cast contracts: DocumentSettingsDialog casts the presentation combo's
+    // selected index to PresentationMode, and SettingsPanel casts the suite combo's to
+    // PassthroughSuitePreference — renumbering either enum silently rebinds saved UI state.
+    // (Read through Enum.GetValues so the check itself is not folded away as constant.)
+    int[] modeValues = Enum.GetValues<PresentationMode>().Select(m => (int)m).ToArray();
+    if (modeValues is not [0, 1, 2, 3])
+        return (false, "PresentationMode values moved: the per-item combo casts by index.");
+    int[] suiteValues = Enum.GetValues<PassthroughSuitePreference>().Select(m => (int)m).ToArray();
+    if (suiteValues is not [0, 1, 2])
+        return (false, "PassthroughSuitePreference values moved: the suite combo casts by index.");
+    var on = new AppSettings { PassthroughEnabled = true };
+    var off = new AppSettings { PassthroughEnabled = false };
+    if (DocumentPlaybackSettings.EffectivePresentationMode(PresentationMode.Passthrough, on, suiteAvailable: true) != PresentationMode.Passthrough)
+        return (false, "Explicit passthrough with the switch on and a suite must stay passthrough.");
+    if (DocumentPlaybackSettings.EffectivePresentationMode(PresentationMode.Passthrough, off, suiteAvailable: true) != PresentationMode.Native)
+        return (false, "Passthrough with the master switch off must fall back to the captured native show.");
+    if (DocumentPlaybackSettings.EffectivePresentationMode(PresentationMode.Passthrough, on, suiteAvailable: false) != PresentationMode.Native)
+        return (false, "Passthrough with no suite must fall back to the captured native show.");
+    foreach (var mode in new[] { PresentationMode.Auto, PresentationMode.Native, PresentationMode.Static })
+    {
+        if (DocumentPlaybackSettings.EffectivePresentationMode(mode, on, suiteAvailable: true) != mode
+            || DocumentPlaybackSettings.EffectivePresentationMode(mode, off, suiteAvailable: false) != mode)
+            return (false, $"Mode {mode} must never resolve to passthrough or change.");
+    }
+    return (true, null);
+}
+
+(bool, string?) TestPassthroughSettings()
+{
+    var defaults = new AppSettings();
+    if (defaults.PassthroughEnabled || defaults.PassthroughSuite != PassthroughSuitePreference.Auto
+        || !defaults.PassthroughPreheatDocuments || !defaults.PassthroughPreheatNextShow || !defaults.GlobalFadeToBlackEnabled)
+        return (false, "Passthrough defaults are wrong: off, suite auto, both preheats on, FTB global on.");
+    string directory = Path.Combine(Path.GetTempPath(), "EveryStage-PassthroughSettingsTests", Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    string path = Path.Combine(directory, "settings.json");
+    try
+    {
+        File.WriteAllText(path, "{\"PassthroughEnabled\":true,\"PassthroughSuite\":1,\"PassthroughPreheatDocuments\":false,\"PassthroughPreheatNextShow\":false,\"GlobalFadeToBlackEnabled\":false}");
+        var loaded = new SettingsStore(path).Current;
+        if (!loaded.PassthroughEnabled || loaded.PassthroughSuite != PassthroughSuitePreference.Wps
+            || loaded.PassthroughPreheatDocuments || loaded.PassthroughPreheatNextShow || loaded.GlobalFadeToBlackEnabled)
+            return (false, "Passthrough settings did not survive a JSON save/load round trip.");
+        return (true, null);
+    }
+    finally { try { Directory.Delete(directory, recursive: true); } catch (Exception) { } }
 }
 
 (bool, string?) TestPcmDownmix()

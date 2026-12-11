@@ -275,6 +275,16 @@ internal sealed class DocumentControlBar : Panel
                     AddButton("重新载入放映", "保存修改后重新开始放映，回到原幻灯片", ReloadPresentation,
                         () => Target?.OfficeSession?.Status is OfficeSessionStatus.Editing or OfficeSessionStatus.Disconnected);
                     break;
+                case DocumentPlaybackMode.PassthroughShow:
+                    // No remote-control buttons at all: the show is paged only in the presenter
+                    // view, and the Terminal must not step, black, pause or end it from here.
+                    // Only the mode switches (back to a captured or static picture) and the note
+                    // saying where paging lives and what audio fade cannot do.
+                    AddNoteLabel("直通模式：放映由 WPS/PowerPoint 直接上扩展屏，翻页在演讲者视图里；内嵌音频淡出做不到（黑场只盖画面，声音照常）", UiForegroundRole.Muted);
+                    AddButton("静态幻灯片", "切换为静态幻灯片（不含动画、转场和嵌入媒体）", () => Target?.SwitchPresentationMode(PresentationMode.Static), () => Target != null);
+                    AddButton("原生放映", "切换为原生放映（画面经终端机采集，含动画、转场和嵌入媒体）", () => Target?.SwitchPresentationMode(PresentationMode.Native),
+                        () => Target != null && OfficeInstallation.HasPresentation);
+                    break;
             }
             AddToggle("实时同步", "大屏实时跟随预览 / 编辑（关闭后需点“更新大屏”）", () => _sync.LiveSync,
                 () => _sync.SetLiveSync(!_sync.LiveSync), () => _sync.ProgramShowsSameDocument);

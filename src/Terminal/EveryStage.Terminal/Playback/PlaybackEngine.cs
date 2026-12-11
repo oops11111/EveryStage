@@ -335,9 +335,12 @@ public sealed partial class PlaybackEngine : IDisposable
     public bool SeekRelative(TimeSpan delta) => SeekTo(Position + delta);
 
     /// <summary>What Take needs to continue this channel's content on the other channel: for documents
-    /// also the PDF view position (page + offset + zoom + mode) and the slide.</summary>
+    /// also the PDF view position (page + offset + zoom + mode) and the slide. <see cref="FromStart"/>
+    /// is set by the Take buttons: a from-start Take restarts the content, a from-current Take
+    /// keeps a running show's page (only a passthrough show reads it — every other load starts at
+    /// its own position anyway).</summary>
     public readonly record struct Snapshot(MediaFile File, Activity? Activity, int FileIndex, TimeSpan Position, bool Paused,
-        PdfViewportState? PdfState = null, int? Slide = null);
+        PdfViewportState? PdfState = null, int? Slide = null, bool FromStart = true);
 
     public Snapshot? CaptureSnapshot() =>
         _currentFile == null ? null : new Snapshot(_currentFile, _currentActivity, _currentFileIndex, Position, IsPaused,
@@ -357,6 +360,7 @@ public sealed partial class PlaybackEngine : IDisposable
         _pendingStartPosition = snapshot.Position;
         _pendingPdfState = snapshot.PdfState;
         _pendingSlide = snapshot.Slide;
+        _pendingFromStart = snapshot.FromStart;
         bool accepted;
         try
         {
@@ -371,6 +375,7 @@ public sealed partial class PlaybackEngine : IDisposable
             _pendingStartPosition = TimeSpan.Zero;
             _pendingPdfState = null;
             _pendingSlide = null;
+            _pendingFromStart = true;
         }
         // PlayFile assigns _currentFile before returning true and returns false for every
         // refusal, so the bool alone is the truth — the old ReferenceEquals check lied for
@@ -430,6 +435,16 @@ public sealed partial class PlaybackEngine : IDisposable
     public void Stop()
     {
         ++_contentLoadVersion;
+        PassthroughTakePending = false;
+        // A stop ends the activity's preheat too: the held documents and show belong to the
+        // activity that just stopped, and keeping their applications open would outlive the
+        // output they were preheated for. Only the Program channel owns preheat — the Preview
+        // channel never runs a show, and stopping a preview must not steal the Program's.
+        if (Channel == PlaybackChannel.Program)
+        {
+            OfficeSessions.ReleasePrewarmedShow();
+            OfficeSessions.ReleasePrewarmedDocuments();
+        }
         DropPreparedVideo();
         DropPreparedAudio();
         _waitingAudioOutput = null;
@@ -687,6 +702,15 @@ public sealed partial class PlaybackEngine : IDisposable
 
         // Program only: the picture is about to change — the transition layer freezes what is on the
         // big screen now (before anything below touches the output) and reveals the new item when ready.
+        // A passthrough Take is the exception: the show window itself is the picture, so no curtain
+        // may cover the screen for it — the flag is read by the transition layer's switch handler
+        // before the show is ready, and the handoff hides the output window once it is.
+        PassthroughTakePending = Channel == PlaybackChannel.Program && file.Kind == MediaKind.Document
+            && DocumentFormats.Of(file.SourcePath) == DocumentFormat.Presentation
+            && DocumentPlaybackSettings.EffectivePresentationMode(
+                file.Document?.PresentationMode ?? PresentationMode.Auto, _settingsStore.Current,
+                OfficeInstallation.PickPassthroughSuite(_settingsStore.Current.PassthroughSuite) != null)
+                == PresentationMode.Passthrough;
         if (Channel == PlaybackChannel.Program) ProgramContentSwitching?.Invoke(file);
 
         // The previous document (PDF view, editor / slide-show session, captured frame) keeps drawing
@@ -776,6 +800,7 @@ public sealed partial class PlaybackEngine : IDisposable
 
         FileStarted?.Invoke(file);
         PrefetchNext();
+        PrewarmNextPassthroughShow();
         return true;
     }
 

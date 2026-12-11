@@ -27,6 +27,7 @@ public interface IPlaybackOutput
 
     /// <summary>Screen rectangle of the extended display this output covers (Program), or null for an
     /// in-app surface (Preview). A native slide show runs at this size, behind the output window, and is
-    /// captured onto it — no other application's window is ever shown on the extended display.</summary>
+    /// captured onto it — no other application's window is ever shown on the extended display, except
+    /// during a passthrough handoff, when the slide-show window itself is the picture there.</summary>
     Rectangle? OutputScreenBounds { get; }
 }

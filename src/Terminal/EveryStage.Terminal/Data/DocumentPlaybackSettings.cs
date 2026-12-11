@@ -22,6 +22,10 @@ public enum PresentationMode
     Native,
     /// <summary>Slides converted to page images and played inside EveryStage (no animations or media).</summary>
     Static,
+    /// <summary>The slide show runs directly on the extended display (no capture): WPS/PowerPoint
+    /// puts its own show window on the big screen and the Terminal hands the screen over.
+    /// Pinned last (value 3): the item dialog casts the combo's selected index to this enum.</summary>
+    Passthrough,
 }
 
 /// <summary>
@@ -66,6 +70,17 @@ public sealed class DocumentPlaybackSettings
     /// <see cref="DocumentPlaybackSettings"/> would ignore the default.</summary>
     public static bool EffectiveKeepOriginalTransitions(MediaFile? file, AppSettings app) =>
         file?.Document?.KeepOriginalTransitions ?? app.KeepOriginalTransitionsByDefault;
+
+    /// <summary>The presentation mode an explicit <see cref="PresentationMode.Passthrough"/> item
+    /// really plays as: passthrough only when the master switch is on and a slide-show engine is
+    /// available — otherwise it falls back to the captured native show (which itself falls back
+    /// to static slides when no engine can run it). Auto is left alone here: whether it needs a
+    /// native show is decided by inspecting the file, in the playback engine. Never returns
+    /// Passthrough for a mode that did not ask for it, and Auto never resolves to Passthrough.</summary>
+    public static PresentationMode EffectivePresentationMode(PresentationMode mode, AppSettings app, bool suiteAvailable) =>
+        mode == PresentationMode.Passthrough && (!app.PassthroughEnabled || !suiteAvailable)
+            ? PresentationMode.Native
+            : mode;
 
     public DocumentPlaybackSettings Clone() => (DocumentPlaybackSettings)MemberwiseClone();
 

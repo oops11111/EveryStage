@@ -53,6 +53,10 @@ public sealed class SettingsPanel : UserControl
     private readonly CheckBox _keepAutoAdvance;
     private readonly CheckBox _transitionOnBlack;
     private readonly CheckBox _keepOriginalByDefault;
+    private readonly CheckBox _passthroughEnabled;
+    private readonly ComboBox _passthroughSuite;
+    private readonly CheckBox _passthroughPreheatDocuments;
+    private readonly CheckBox _passthroughPreheatNextShow;
     private readonly ComboBox _completionComboBox;
     private readonly CheckBox _httpControlCheckbox;
     private readonly ComboBox _castClick;
@@ -77,6 +81,7 @@ public sealed class SettingsPanel : UserControl
     };
     private readonly Dictionary<HotkeyAction, HotkeyCaptureButton> _hotkeyButtons = new();
     private CheckBox? _globalEmergency;
+    private CheckBox? _globalFadeToBlack;
     private bool _loading;
 
     /// <summary>Shows a toast in the main window (the 10 s 撤销 offer after a risky change).</summary>
@@ -270,6 +275,24 @@ public sealed class SettingsPanel : UserControl
         slides.AddRow("新文件默认保留原转场", "没有在「文档播放设置」里单独改过的文件，默认保留 PPT 自带的翻页转场；已单独设置过的文件按自己的设置来", null, null, _keepOriginalByDefault);
         slides.AddNote("页内动画（逐条出现的文字、图表）不受影响，仍按原 PPT 播放。");
         _slideTransitionSectionIndex = sections.IndexOf(slides); // DEV-05 jump target
+
+        // --- PPT 直通模式 ---
+        // The suite combo's item order is pinned to PassthroughSuitePreference's values (Auto,
+        // Wps, MicrosoftOffice): the selection is cast to the enum by index, like the per-item
+        // presentation combo in DocumentSettingsDialog.
+        _passthroughEnabled = new CheckBox { Text = "启用", AutoSize = true, Checked = settings.PassthroughEnabled };
+        _passthroughSuite = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
+        _passthroughSuite.Items.AddRange(new object[] { "自动（优先 WPS）", "WPS", "Microsoft Office" });
+        _passthroughSuite.SelectedIndex = (int)settings.PassthroughSuite;
+        ModernUi.StyleComboBox(_passthroughSuite);
+        _passthroughPreheatDocuments = new CheckBox { Text = "预热", AutoSize = true, Checked = settings.PassthroughPreheatDocuments };
+        _passthroughPreheatNextShow = new CheckBox { Text = "预热", AutoSize = true, Checked = settings.PassthroughPreheatNextShow };
+        var passthrough = Section("PPT 直通模式", "下次播放生效", UiForegroundRole.Accent);
+        passthrough.AddRow("启用直通模式", "打开后，设为「本地直通」的演示文稿由 WPS/PowerPoint 直接在扩展屏上放映，终端机不采集画面，放映窗口本身就是大屏画面。关闭后，直通条目改走原生放映（画面经终端机采集），并提示", null, null, _passthroughEnabled);
+        passthrough.AddRow("直通套件首选", "直通以演讲者视图为中心：优先用所选套件打开并放映；所选套件不可用时用另一套件", null, null, _passthroughSuite);
+        passthrough.AddRow("预热：打开全部文档", "活动切换后，后台打开本活动里所有直通条目的文档（只打开、不放映），Take 时直接起映；打开失败不影响播出，Take 时现开", null, null, _passthroughPreheatDocuments);
+        passthrough.AddRow("预热：下一份放映", "当前条目播出时，后台把下一份直通条目的放映也起好（只预热一份），Take 时直接亮屏；预热失败不影响播出", null, null, _passthroughPreheatNextShow);
+        passthrough.AddNote("回退链：直通失败 → 原生放映 → 静态幻灯片，每步都提示。直通下翻页在演讲者视图里，终端机不遥控；内嵌音频淡出做不到（黑场只盖画面，声音照常）。");
 
         // --- 网络与设备 ---
         _deviceNameTextBox = ModernUi.SetBackgroundRole(ModernUi.SetForegroundRole(
@@ -478,6 +501,10 @@ public sealed class SettingsPanel : UserControl
         _keepAutoAdvance.CheckedChanged += (_, _) => Commit(s => s.KeepAutoAdvanceTransitions = _keepAutoAdvance.Checked, "自动换片设置");
         _transitionOnBlack.CheckedChanged += (_, _) => Commit(s => s.TransitionOnBlackScreen = _transitionOnBlack.Checked, "黑屏 / 白屏过场");
         _keepOriginalByDefault.CheckedChanged += (_, _) => Commit(s => s.KeepOriginalTransitionsByDefault = _keepOriginalByDefault.Checked, "新文件默认保留原转场");
+        _passthroughEnabled.CheckedChanged += (_, _) => Commit(s => s.PassthroughEnabled = _passthroughEnabled.Checked, "直通模式");
+        _passthroughSuite.SelectedIndexChanged += (_, _) => Commit(s => s.PassthroughSuite = (PassthroughSuitePreference)_passthroughSuite.SelectedIndex, "直通套件首选");
+        _passthroughPreheatDocuments.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatDocuments = _passthroughPreheatDocuments.Checked, "直通预热文档");
+        _passthroughPreheatNextShow.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatNextShow = _passthroughPreheatNextShow.Checked, "直通预热下一份放映");
     }
 
     private void CommitStayDuration()
@@ -557,6 +584,10 @@ public sealed class SettingsPanel : UserControl
             _keepAutoAdvance.Checked = settings.KeepAutoAdvanceTransitions;
             _transitionOnBlack.Checked = settings.TransitionOnBlackScreen;
             _keepOriginalByDefault.Checked = settings.KeepOriginalTransitionsByDefault;
+            _passthroughEnabled.Checked = settings.PassthroughEnabled;
+            _passthroughSuite.SelectedIndex = (int)settings.PassthroughSuite;
+            _passthroughPreheatDocuments.Checked = settings.PassthroughPreheatDocuments;
+            _passthroughPreheatNextShow.Checked = settings.PassthroughPreheatNextShow;
             _httpControlCheckbox.Checked = settings.HttpControlEnabled;
             _castClick.SelectedIndex = settings.ClickTakesToAir ? 1 : 0;
             _goLiveFade.Value = Math.Clamp(settings.GoLiveFadeMilliseconds, 0, 2000);
@@ -566,6 +597,7 @@ public sealed class SettingsPanel : UserControl
             UpdateKeyVisualLabel(settings.MainKeyVisualPath);
             foreach (var (action, button) in _hotkeyButtons) button.Keys = settings.HotkeyFor(action);
             if (_globalEmergency != null) _globalEmergency.Checked = settings.GlobalEmergencyStopEnabled;
+            if (_globalFadeToBlack != null) _globalFadeToBlack.Checked = settings.GlobalFadeToBlackEnabled;
         }
         finally { _loading = false; }
         Invalidate(true);
@@ -675,6 +707,8 @@ public sealed class SettingsPanel : UserControl
         var hotkeys = section("热键", "即时生效", UiForegroundRole.Accent);
         var globalEmergency = new CheckBox { Text = "全局注册", AutoSize = true, Checked = settings.GlobalEmergencyStopEnabled, AccessibleName = "全局急停热键" };
         _globalEmergency = globalEmergency;
+        var globalFadeToBlack = new CheckBox { Text = "全局注册", AutoSize = true, Checked = settings.GlobalFadeToBlackEnabled, AccessibleName = "全局黑场热键" };
+        _globalFadeToBlack = globalFadeToBlack;
         var buttons = _hotkeyButtons;
         bool reverting = false;
 
@@ -756,11 +790,13 @@ public sealed class SettingsPanel : UserControl
                 HotkeyAction.PauseProgram => "大屏有本地媒体在播时暂停 / 继续大屏，否则暂停 / 继续预览。在输入框里打字时不生效。",
                 HotkeyAction.PreviousItem => "流程：回到当前环节的上一项。",
                 HotkeyAction.NextItem => "流程：当前环节的下一项；环节结束后需要先选中下一个环节。",
-                HotkeyAction.FadeToBlack => "大屏渐黑 / 恢复：画面与节目声音一起淡出、一起恢复，输出不断开。只在 EveryStage 内有效，不是全局热键；在输入框里打字或正在编辑 Office 文档时不生效。时长在「输出与播放」里设置。",
+                HotkeyAction.FadeToBlack => "大屏渐黑 / 恢复：画面与节目声音一起淡出、一起恢复，输出不断开。勾选「全局注册」后，其他程序在前台时也有效（直通放映时也能黑场）；在输入框里打字或正在编辑 Office 文档时不生效。时长在「输出与播放」里设置。",
                 _ => "",
             };
             if (action == HotkeyAction.EmergencyStopGlobal)
                 hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, globalEmergency, reset);
+            else if (action == HotkeyAction.FadeToBlack)
+                hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, globalFadeToBlack, reset);
             else
                 hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, reset);
         }
@@ -777,13 +813,25 @@ public sealed class SettingsPanel : UserControl
             try { globalEmergency.Checked = _settingsStore.Current.GlobalEmergencyStopEnabled; }
             finally { reverting = false; }
         };
+        globalFadeToBlack.CheckedChanged += (_, _) =>
+        {
+            if (reverting || _loading) return;
+            // Disabling is not dangerous (only convenience is lost), so no confirmation — unlike
+            // the emergency stop above. A failed save reverts the box to the stored value.
+            bool saved = SaveWith(s => s.GlobalFadeToBlackEnabled = globalFadeToBlack.Checked, "黑场设置");
+            if (saved) return;
+            reverting = true;
+            try { globalFadeToBlack.Checked = _settingsStore.Current.GlobalFadeToBlackEnabled; }
+            finally { reverting = false; }
+        };
         var resetAll = new RoundedActionButton { Text = "全部恢复默认", Width = 120, Height = 30 };
         ModernUi.StyleButton(resetAll);
         resetAll.Click += (_, _) =>
         {
-            if (!SaveWith(s => { s.Hotkeys = new(HotkeyDefaults.Codes); s.GlobalEmergencyStopEnabled = true; }, "热键")) return;
+            if (!SaveWith(s => { s.Hotkeys = new(HotkeyDefaults.Codes); s.GlobalEmergencyStopEnabled = true; s.GlobalFadeToBlackEnabled = true; }, "热键")) return;
             foreach (var (action, button) in buttons) button.Keys = Hotkeys.Defaults[action];
             globalEmergency.Checked = true;
+            globalFadeToBlack.Checked = true;
         };
         hotkeys.AddNote("Space（空格）默认是全局播放 / 暂停（大屏有本地媒体在播时控制大屏，否则控制预览）；下一项只用按钮或 Ctrl+→。在输入框里打字时这些键不生效。PDF 翻页和音频播放条自己的按键固定，不在此列。");
         hotkeys.AddButtons(resetAll);

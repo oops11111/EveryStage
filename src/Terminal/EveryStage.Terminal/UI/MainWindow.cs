@@ -71,6 +71,7 @@ public sealed class MainWindow : GradientForm
     private readonly RoundedActionButton _emergencyStop;
     private readonly RoundedActionButton _ftbButton;
     private readonly EmergencyStopHotkey _emergencyHotkey;
+    private readonly GlobalHotkey _blackScreenHotkey;
     /// <summary>A device is connected but held in the preview window only (not on Program). When
     /// the monitor column is collapsed the device card is invisible, so the title-bar status
     /// carries the fact instead (OP-29) — the column's expand button is the way back to it.</summary>
@@ -454,6 +455,13 @@ public sealed class MainWindow : GradientForm
         _emergencyHotkey = new EmergencyStopHotkey(StopProgramOutput, message => _toastStack.Show(message, ToastSeverity.Critical));
         _emergencyHotkey.GlobalStateChanged += UpdateStatusLabel; // DEV-10: persistent status line
         _emergencyHotkey.Configure(settingsStore.Current.GlobalEmergencyStopEnabled, settingsStore.Current.HotkeyFor(HotkeyAction.EmergencyStopGlobal));
+        // The black-screen key is global the same way when enabled — and suppressed while typing
+        // (Ctrl+B is Bold in a text box) or while an embedded Office/WPS document is being edited
+        // on Program, whose own window owns the picture. The suppress predicate runs on all three
+        // routes, including the low-level hook, so it only reads cheap state.
+        _blackScreenHotkey = new GlobalHotkey(ToggleFadeToBlack, message => _toastStack.Show(message, ToastSeverity.Critical),
+            () => FocusIsInTextBox(this) || _playback?.OfficeSession?.Status == OfficeSessionStatus.Editing);
+        _blackScreenHotkey.Configure(settingsStore.Current.GlobalFadeToBlackEnabled, settingsStore.Current.HotkeyFor(HotkeyAction.FadeToBlack));
         _toastStack.NoticesChanged += UpdateStickyBadge; // DEV-10: collapsed-column count badge
         if (_playback != null) _playback.PlaybackAbnormallyInterrupted += OnPlaybackAbnormallyInterrupted;
 
@@ -1009,9 +1017,12 @@ public sealed class MainWindow : GradientForm
         // position zero, documents at their configured start (null slide/page state means the
         // file's StartPage / initial viewport, never the browsed position), playing. A
         // snapshot of the file already on air is still refused by TakeSnapshotAsync (OP-16).
+        // FromStart rides along for a passthrough show: from the head, an adopted running show
+        // navigates to the start slide; from the current position it keeps the presenter view's
+        // page. Every other load ignores it.
         var snapshot = fromStart
-            ? captured with { Position = TimeSpan.Zero, Paused = false, PdfState = null, Slide = null }
-            : captured;
+            ? captured with { Position = TimeSpan.Zero, Paused = false, PdfState = null, Slide = null, FromStart = true }
+            : captured with { FromStart = false };
         // The window taken from now follows the big screen (its own playback stops: no double audio).
         // DEV-06: null means another Take decision is already pending — the pending decision
         // owns the take, including any pending transition.
@@ -1091,10 +1102,11 @@ public sealed class MainWindow : GradientForm
     /// <summary>急停 from outside the window (HTTP 外控): the same as 「■ 停止输出」.</summary>
     internal void EmergencyStop() => StopProgramOutput();
 
-    /// <summary>DEV-18: FTB — the single choke point (title-bar 黑场 button + Ctrl+B). Only while local
-    /// media is on air: a device cast owns the program picture, and with nothing on air there
-    /// is nothing to black out. Never a global hotkey, never a stop: the output stays
-    /// connected, and F12 still stops at once (StopProgramOutput resets the controller first).</summary>
+    /// <summary>DEV-18: FTB — the single choke point (title-bar 黑场 button, Ctrl+B, and the global
+    /// black-screen hotkey when enabled in settings). Only while local media is on air: a device
+    /// cast owns the program picture, and with nothing on air there is nothing to black out.
+    /// Never a stop: the output stays connected, and F12 still stops at once (StopProgramOutput
+    /// resets the controller first — or covers first, during a passthrough handoff).</summary>
     private void ToggleFadeToBlack()
     {
         if (_stateMachine.State != OutputState.Active || _stateMachine.Source != ProgramSource.LocalMedia || _playback == null) return;
@@ -1106,9 +1118,17 @@ public sealed class MainWindow : GradientForm
 
     private void StopProgramOutput()
     {
+        // A passthrough handoff: cover the screen FIRST — the direct show window is the picture,
+        // and the COM teardown below can wedge, so the show must be hidden before anything stops.
+        // The cover stays up through the stop; the tail Reset() takes it down once the show is
+        // gone. Anything else keeps the old order: reset first, so the curtain is down and both
+        // dims are full before anything else stops.
+        bool handoff = _playback?.IsPassthroughHandoff == true;
+        if (handoff) _ftbController.CoverNow();
+        else _ftbController.Reset();
         // DEV-18: F12 / 停止输出 never waits for a fade — the FTB state resets first, synchronously,
-        // so the curtain is down and both dims are full before anything else stops.
-        _ftbController.Reset();
+        // so the curtain is down and both dims are full before anything else stops. (During a
+        // handoff the cover went up first instead; the tail Reset() below takes it down.)
         // DEV-06: a pending Take decision dies with the stop — dismissing its notice resolves it
         // as cancelled, so a choice made after stopping can never take anything back on air.
         _pendingTakeToast?.Dismiss();
@@ -1125,11 +1145,16 @@ public sealed class MainWindow : GradientForm
         // change parks the session on purpose (PR #14 warm re-Take), and releasing there would
         // cold-start it.
         OfficeSessionManager.Shared.ReleaseParkedSession();
+        // The handoff cover (if any) comes down last: the show is gone by now, so the screen
+        // returns to the desktop instead of staying black.
+        if (handoff) _ftbController.Reset();
         _liveSection = null;
     }
 
     /// <summary>设置 · 热键 inside the main window. The global 急停 key is handled by
-    /// <see cref="_emergencyHotkey"/> (also inside dialogs). 急停 (本程序内, Esc) first closes an open
+    /// <see cref="_emergencyHotkey"/> (also inside dialogs), and the 黑场 key by
+    /// <see cref="_blackScreenHotkey"/> (global when enabled, suppressed while typing or editing
+    /// an embedded document). 急停 (本程序内, Esc) first closes an open
     /// 歌单 drawer — unless a text box has focus, in which case Esc is left to the text box
     /// (FP-02: the Files search box clears its text); plain-letter and Ctrl+arrow keys are
     /// left to a text box that has focus.</summary>
@@ -1165,17 +1190,6 @@ public sealed class MainWindow : GradientForm
             if (keyData == settings.HotkeyFor(HotkeyAction.PauseProgram)) { TogglePlayPause(); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.NextItem)) { _activitiesPanel.RunNext(); return true; }
             if (keyData == settings.HotkeyFor(HotkeyAction.PreviousItem)) { _activitiesPanel.RunPrevious(); return true; }
-            // DEV-18: FTB (default Ctrl+B, rebindable, app-only). Inactive while typing — Ctrl+B
-            // is Bold in a text box, and the box must keep it (the typing+editingKey exemption
-            // above does not cover Ctrl+letter keys, so the !typing gate is explicit here) — and
-            // while an embedded Office/WPS document is being edited on Program, whose own window
-            // owns the picture. Real-machine check needed for the edit-state detection.
-            if (!typing && keyData == settings.HotkeyFor(HotkeyAction.FadeToBlack)
-                && _playback?.OfficeSession?.Status != OfficeSessionStatus.Editing)
-            {
-                ToggleFadeToBlack();
-                return true;
-            }
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
@@ -1245,6 +1259,7 @@ public sealed class MainWindow : GradientForm
         _library.DefaultCompletion = settings.DefaultCompletionAction;
         ApplyTheme(settings.Theme);
         _emergencyHotkey.Configure(settings.GlobalEmergencyStopEnabled, settings.HotkeyFor(HotkeyAction.EmergencyStopGlobal));
+        _blackScreenHotkey.Configure(settings.GlobalFadeToBlackEnabled, settings.HotkeyFor(HotkeyAction.FadeToBlack));
     }
 
     private void OnAudioOutputFallback(string message)
@@ -1410,6 +1425,7 @@ public sealed class MainWindow : GradientForm
     protected override void Dispose(bool disposing)
     {
         if (disposing) _emergencyHotkey?.Dispose();
+        if (disposing) _blackScreenHotkey?.Dispose();
         if (disposing)
         {
             _stateMachine.StateChanged -= OnStateChanged;

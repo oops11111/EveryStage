@@ -54,6 +54,24 @@ internal sealed class ProgramMirror : Control
     }
     private bool _failed;
 
+    /// <summary>True while a passthrough show owns the extended display: the mirror captures
+    /// nothing and shows the idle text instead of the show window — the screen belongs to the
+    /// show itself, and a captured copy would be a second, lagging picture pretending to be
+    /// live. The last captured frame is dropped when this turns on, so no stale picture
+    /// lingers as if it were still the program.</summary>
+    public bool CaptureSuppressed
+    {
+        get => _captureSuppressed;
+        set
+        {
+            if (_captureSuppressed == value) return;
+            _captureSuppressed = value;
+            if (value) { _frame?.Dispose(); _frame = null; }
+            Invalidate();
+        }
+    }
+    private bool _captureSuppressed;
+
     public ProgramMirror()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -88,6 +106,12 @@ internal sealed class ProgramMirror : Control
         if (!IsHandleCreated || Width < 8 || Height < 8 || !(Parent?.Visible ?? false)) return;
         // A minimized window still counts as visible: nobody sees the mirror, so do not copy the screen.
         if (FindForm() is { WindowState: FormWindowState.Minimized }) return;
+        // Passthrough handoff: the extended display belongs to the show itself — capture nothing.
+        if (_captureSuppressed)
+        {
+            if (_frame != null) { _frame.Dispose(); _frame = null; Invalidate(); }
+            return;
+        }
         if (SourceBounds?.Invoke() is not { Width: > 0, Height: > 0 } source)
         {
             if (_frame != null) { _frame.Dispose(); _frame = null; Invalidate(); }

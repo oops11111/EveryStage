@@ -340,7 +340,11 @@ internal sealed class TerminalApplicationContext : ApplicationContext
             _deviceCastController?.ResizeDeviceSurface(w, h);
         };
         // 大屏 · PGM monitor: a copy of the extended display while it is on air (local window = second screen).
-        _mainWindow.ProgramScreenBounds = () => _overlay is { Visible: true, IsDisposed: false } overlay
+        // During a passthrough handoff the overlay is hidden but its bounds are still the screen
+        // the show is on: the black-screen screenshot must keep using them instead of reporting
+        // "no screen". (The PGM mirror does not use them then — it is suppressed for the handoff.)
+        _mainWindow.ProgramScreenBounds = () => _overlay is { IsDisposed: false } overlay
+            && (_playback?.IsPassthroughHandoff == true || overlay.Visible)
             && overlay.WindowState != FormWindowState.Minimized ? overlay.Bounds : null;
         _mainWindow.DevicePresence = id =>
         {
@@ -426,6 +430,7 @@ internal sealed class TerminalApplicationContext : ApplicationContext
             _videoSurface = new VideoSurface(_overlay.VideoHost.Handle, _overlay.VideoHost.ClientSize.Width, _overlay.VideoHost.ClientSize.Height);
             _playback = new PlaybackEngine(PlaybackChannel.Program, _overlay, _videoSurface, _settingsStore, _store, _stateMachine);
             _playback.LocalPlaybackStarting += OnLocalPlaybackStarting;
+            _playback.PassthroughHandoffChanged += OnPassthroughHandoffChanged;
             _transitions = new TransitionController(_playback, _overlay, _settingsStore);
             return true;
         }
@@ -435,6 +440,7 @@ internal sealed class TerminalApplicationContext : ApplicationContext
             _transitions?.Dispose();
             _transitions = null;
             if (_playback != null) _playback.LocalPlaybackStarting -= OnLocalPlaybackStarting;
+            if (_playback != null) _playback.PassthroughHandoffChanged -= OnPassthroughHandoffChanged;
             _playback?.Dispose();
             _playback = null;
             _videoSurface?.Dispose();
@@ -445,11 +451,26 @@ internal sealed class TerminalApplicationContext : ApplicationContext
         }
     }
 
+    /// <summary>A passthrough show took (or released) the extended display: hide the output
+    /// window while the show is the picture, show it again when the handoff ends — but only
+    /// while the output is on air (an output that was stopped stays hidden). The overlay stays
+    /// hidden for the whole handoff, including across a passthrough→passthrough Take:
+    /// RetireDocument clears the handoff first, so the overlay briefly shows the old picture
+    /// until the new show is ready — the least-bad gap, and never the desktop.</summary>
+    private void OnPassthroughHandoffChanged()
+    {
+        if (_playback == null || _overlay == null) return;
+        if (_playback.IsPassthroughHandoff) _overlay.HideOverlay();
+        else if (_stateMachine.State == OutputState.Active) _overlay.ShowOverlay();
+    }
+
     private void OnOutputStateChanged(OutputState state)
     {
         if (state == OutputState.Active)
         {
-            _overlay?.ShowOverlay();
+            // A live handoff owns the overlay's visibility: going on air must not show the
+            // output window over the direct show.
+            if (_playback?.IsPassthroughHandoff != true) _overlay?.ShowOverlay();
             _ = _audioTakeover.TakeoverAsync(); // fire-and-forget: UI thread must not block on this.
         }
         else

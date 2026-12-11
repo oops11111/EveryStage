@@ -24,8 +24,9 @@ public enum HotkeyAction
     /// <summary>流程 下一项 (within the current section); default Ctrl+→.</summary>
     NextItem = 6,
     /// <summary>黑场 (FTB, DEV-18): fade the big screen to black with the program audio, keeping the
-    /// output connected; pressing again (or ending the show) restores the picture. App-only, never
-    /// a global hotkey; default Ctrl+B, rebindable like the others.</summary>
+    /// output connected; pressing again (or ending the show) restores the picture. Global when
+    /// the "全局注册" box is ticked in 设置 · 热键 (RegisterHotKey, like the global 急停 key),
+    /// app-only otherwise; default Ctrl+B, rebindable like the others.</summary>
     FadeToBlack = 7,
 }
 
@@ -43,6 +44,6 @@ public static class HotkeyDefaults
         [HotkeyAction.PauseProgram] = 32,             // Space
         [HotkeyAction.PreviousItem] = Control | 37,   // Ctrl+←
         [HotkeyAction.NextItem] = Control | 39,       // Ctrl+→
-        [HotkeyAction.FadeToBlack] = Control | 66,    // Ctrl+B (DEV-18; app-only, rebindable)
+        [HotkeyAction.FadeToBlack] = Control | 66,    // Ctrl+B (DEV-18; global when enabled, rebindable)
     };
 }

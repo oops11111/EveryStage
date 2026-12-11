@@ -209,6 +209,16 @@ internal sealed class TransitionController : IDisposable
             Finish();
             return;
         }
+        if (_program.PassthroughTakePending)
+        {
+            // A direct show is its own picture: no curtain still over it — the curtain sits
+            // topmost over the same bounds and would dissolve the old picture over the live
+            // show window. The output window stays up (black) until the handoff hides it once
+            // the show is ready. (The go-live fade above still runs when the output was off air:
+            // it terminates on Playing like any other item.)
+            Finish();
+            return;
+        }
         // A transition already covers the screen: keep its still, retarget to the newest item.
         if (_phase == Phase.Idle)
         {

@@ -808,9 +808,10 @@ internal sealed class SharedPreviewDock : Panel
 
         /// <summary>DEV-19: the document path word for the caption — presentation files only
         /// (other documents have no native/static distinction to name). A downgraded show is
-        /// "静态（已降级）", never "原生"; a presentation still opening (Cover) or in any other
-        /// mode names no path rather than guessing. The preview channel always browses
-        /// static slides, so it reads 静态 by construction.</summary>
+        /// "静态（已降级）", never "原生"; a direct (passthrough) show is "直通"; a presentation
+        /// still opening (Cover) or in any other mode names no path rather than guessing. The
+        /// preview channel always browses static slides, so it reads 静态 by construction — except
+        /// a passthrough item, whose preview is the deck's cover under the 直通 mode.</summary>
         private static string DocumentPathTag(PlaybackEngine engine)
         {
             var file = engine.CurrentFile;
@@ -820,6 +821,7 @@ internal sealed class SharedPreviewDock : Panel
             {
                 DocumentPlaybackMode.NativeShow => "原生",
                 DocumentPlaybackMode.StaticSlides => "静态",
+                DocumentPlaybackMode.PassthroughShow => "直通",
                 _ => "",
             };
         }
@@ -832,8 +834,12 @@ internal sealed class SharedPreviewDock : Panel
             // the window is free again. Never on air within 15 s: give up following.
             if (_synced && programLive) _sawLive = true;
             if (_synced && !programLive && (_sawLive || DateTime.UtcNow - _syncedAt > TimeSpan.FromSeconds(15))) SyncedToProgram = false;
-            Mirror.OnAir = _synced && programLive;
-            Mirror.IdleText = program == null ? "未连接扩展屏\n点此打开扩展屏向导（Win+P）" : "大屏未输出";
+            // Passthrough handoff: the extended display belongs to the show itself — the mirror
+            // captures nothing and shows its idle text instead of a lagging copy of the show.
+            bool handoff = program?.IsPassthroughHandoff == true;
+            Mirror.CaptureSuppressed = handoff;
+            Mirror.OnAir = _synced && programLive && !handoff;
+            Mirror.IdleText = handoff ? "直通放映中：大屏画面不回传" : program == null ? "未连接扩展屏\n点此打开扩展屏向导（Win+P）" : "大屏未输出";
             // OP-26/OP-09: a failed Program shows its failure in the mirror instead of the stale
             // frame — whether the engine itself reports Failed (decode failure) or the failure
             // was recorded after a GPU device loss stopped it (engine Idle, machine Active).

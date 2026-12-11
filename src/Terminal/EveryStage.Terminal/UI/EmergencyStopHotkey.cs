@@ -68,7 +68,9 @@ internal sealed class EmergencyStopHotkey : NativeWindow, IMessageFilter, IDispo
         }
     }
     private static bool _recording;
-    private static event Action? RecordingChanged;
+    // Shared with GlobalHotkey: while the recorder holds the routes, both global keys release
+    // theirs so the key being recorded reaches the recorder instead of firing.
+    internal static event Action? RecordingChanged;
 
     private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
 
