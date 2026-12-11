@@ -455,7 +455,9 @@ internal sealed class OfficeApplicationController
     /// <paramref name="bounds"/>, below other windows (it is captured, never shown directly), unless
     /// <paramref name="directToScreen"/> — the passthrough show: the presenter view is turned on and
     /// the show window is put topmost on the extended display, in front of everything there, so the
-    /// audience sees the application itself. Returns the show window.</summary>
+    /// audience sees the application itself. The presenter-view window the suite created for the
+    /// show is then brought to the front on the operator's screen, so it is actually displayed
+    /// instead of sitting behind the Terminal: paging is driven from it. Returns the show window.</summary>
     public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool directToScreen = false)
     {
         var before = ProcessWindows();
@@ -498,7 +500,49 @@ internal sealed class OfficeApplicationController
         else PlaceShowWindow(show, bounds);
         // The show grabbed the foreground: hand it back to the operator (EveryStage).
         if (operatorWindow != IntPtr.Zero) NativeMethods.SetForegroundWindow(operatorWindow);
+        if (directToScreen) BringPresenterViewToFront(before, show, bounds);
         return show;
+    }
+
+    /// <summary>Passthrough only: brings the suite's presenter-view window to the front on the
+    /// operator's screen. The window exists — the suite creates it next to the show window when
+    /// presenter view is on — but nothing ever shows it: the foreground is handed back to the
+    /// Terminal above, and the presenter view stays behind it, so the operator sees no presenter
+    /// view at all. The candidate is a visible top-level window of a suite process that appeared
+    /// with the show (not in <paramref name="before"/>), is not the show window itself, and does
+    /// not cover the extended display. The largest such window wins; when the suite created no
+    /// presenter view (its ShowPresenterView may be unsupported) there is nothing to bring
+    /// forward and the show itself is unaffected. Polls briefly because the presenter view may
+    /// be created just after the show window.</summary>
+    private void BringPresenterViewToFront(HashSet<IntPtr> before, IntPtr show, Rectangle showBounds)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (deadline.ElapsedMilliseconds < 1000)
+        {
+            var presenter = FindPresenterViewWindow(before, show, showBounds);
+            if (presenter != IntPtr.Zero)
+            {
+                NativeMethods.BringToFront(presenter);
+                return;
+            }
+            Thread.Sleep(100);
+        }
+    }
+
+    private IntPtr FindPresenterViewWindow(HashSet<IntPtr> before, IntPtr show, Rectangle showBounds)
+    {
+        IntPtr best = IntPtr.Zero;
+        long bestArea = 0;
+        foreach (var process in SuiteProcesses())
+            foreach (var hwnd in NativeMethods.TopLevelWindowsOf(process.Id))
+            {
+                if (hwnd == show || before.Contains(hwnd)) continue;
+                var rect = NativeMethods.WindowRect(hwnd);
+                if (rect.IsEmpty || rect == showBounds) continue;
+                long area = (long)rect.Width * rect.Height;
+                if (area > bestArea) { best = hwnd; bestArea = area; }
+            }
+        return best;
     }
 
     /// <summary>The show window the application reports (PowerPoint's SlideShowWindow.HWND).</summary>
