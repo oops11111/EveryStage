@@ -118,8 +118,8 @@ internal static class ModernUi
     public static Color Text => _palette.Text;
     public static Color Muted => _palette.Muted;
     public static Color Accent => _palette.Accent;
-    public static Color AccentForeground => Palette.IsHighContrast ? Palette.AccentFillForeground : _currentTheme == EveryStage.Terminal.Data.AppTheme.Tech
-        ? Color.FromArgb(5, 22, 35) : Color.White;
+    public static Color AccentForeground => Palette.IsHighContrast ? Palette.AccentFillForeground :
+        _currentTheme == EveryStage.Terminal.Data.AppTheme.Light ? Color.White : Color.FromArgb(10, 20, 30);
     public static Color Danger => _palette.Danger;
 
     /// <summary>Accent used as text/icon colour on the rail: the accent itself on Light, lifted toward

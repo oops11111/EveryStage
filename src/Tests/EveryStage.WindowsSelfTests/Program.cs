@@ -26,6 +26,7 @@ Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") switch
     "cast-replies" => "Cast reply tests passed; no network or output used.",
     "operator" => "Operator UI self-tests passed; remaining suites not run.",
     "passthrough" => "Passthrough coordination tests passed; no Office or media output started.",
+    "file-settings" => "File and settings UI tests passed; no media output started.",
     "document-bounds" => "Document bounds tests passed; no Office or media output started.",
     "worker" => "Playback worker tests passed; no media output started.",
     _ => "Windows content self-tests passed.",
@@ -33,6 +34,11 @@ Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") switch
 
 static async Task RunTests()
 {
+    if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "file-settings")
+    {
+        DocumentTests.TestFileSettings();
+        return;
+    }
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "document-bounds")
     {
         await DocumentTests.TestAutomaticRangesAsync();
@@ -55,6 +61,7 @@ static async Task RunTests()
     await PassthroughTests.RunAsync();
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "passthrough") return;
     await DocumentTests.TestAutomaticRangesAsync();
+    DocumentTests.TestFileSettings();
     TestBoundedQueue();
     TestAspectRatioSizing();
     ActivityPlaybackTests.Run();

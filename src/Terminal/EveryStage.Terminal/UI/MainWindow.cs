@@ -769,11 +769,19 @@ public sealed class MainWindow : GradientForm
 
     private void ShowPanel(Control panel)
     {
-        _panelHost.Controls.Clear();
-        panel.Dock = DockStyle.Fill;
-        _panelHost.Controls.Add(panel);
-        if (_panelPalettes.TryGetValue(panel, out var themedWith)) ThemeManager.Reapply(panel, themedWith);
-        _panelPalettes[panel] = ModernUi.Palette;
+        if (panel.Parent != _panelHost)
+        {
+            _panelHost.SuspendLayout();
+            try
+            {
+                _panelHost.Controls.Clear();
+                panel.Dock = DockStyle.Fill;
+                _panelHost.Controls.Add(panel);
+                if (_panelPalettes.TryGetValue(panel, out var themedWith)) ThemeManager.Reapply(panel, themedWith);
+                _panelPalettes[panel] = ModernUi.Palette;
+            }
+            finally { _panelHost.ResumeLayout(true); }
+        }
 
         // FL-03: the 流程 page's 「下一项」 controls live at the bottom of that page itself now,
         // so the monitor column no longer borrows them (and the monitors keep their full height).

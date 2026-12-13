@@ -7,7 +7,7 @@ using EveryStage.Terminal.Playback;
 namespace EveryStage.Terminal.UI.Panels;
 
 /// <summary>
-/// PLANNING.md §8.2's 文件面板 ("默认首页"): thumbnail grid, category tabs (全部/图片/视频/文档/音频),
+/// PLANNING.md §8.2's 文件面板 ("默认首页"): thumbnail grid, category tabs (全部/图片/视频/文档),
 /// click a file to play it. Supports both an "导入" file picker and dragging files in from Explorer
 /// (§11 "拖拽添加") for getting content into the library in the first place, plus a "移除" button for
 /// taking a file back out of the library — the counterpart operation, previously entirely absent
@@ -34,13 +34,8 @@ namespace EveryStage.Terminal.UI.Panels;
 /// conflicting existing values across the selection) that this round didn't attempt; see this
 /// project's README "尚未开始".
 ///
-/// PLANNING.md §8.2's audio "横向播放条" (播放/进度/音量/循环) exists as the「音频播放区」card docked
-/// under the header (<see cref="_audioBar"/>, an <see cref="AudioPlayerBar"/>), matching the design and
-/// always shown — it binds to the track picked in its「文件名 ▾」selector (a newly started track
-/// takes over; otherwise the first audio file), and shows an「导入音频」placeholder when there is none. Audio files stay out of the
-/// "全部" grid; audio that reached the library by another path shows on the 「音频」 tab. See <see cref="RefreshAudioBar"/> for how it is rebound and
-/// <see cref="OnAddAudioToActivityTrack"/> for its「＋ 加入活动音轨」button (adds a copy to an activity
-/// as background audio).
+/// Audio imports are routed to the global background-music playlist.
+/// The file grid is reserved for visual media and documents.
 ///
 /// Not implemented (see this project's README "已知风险"/"尚未开始" for the full writeup of why):
 /// real video/PDF/audio thumbnails (video and document items show a generic placeholder icon —
@@ -108,17 +103,7 @@ public sealed partial class FilesPanel : UserControl
     private string? _lastProgramPath;
     private bool _outputActive;
 
-    /// <summary>PLANNING.md §8.2's audio "横向播放条" — now a single large player bar
-    /// (<see cref="AudioPlayerBar"/>) matching the design, instead of the old per-file
-    /// <c>FlowLayoutPanel</c> of rows. The bar binds to the track picked in its file-name selector
-    /// (a newly started track takes over) and is always shown, with an import placeholder when the library
-    /// has no audio — see <see cref="AudioPlayerBar"/>'s own doc comment.</summary>
-    private readonly AudioPlayerBar _audioBar;
-
-    /// <summary>Exposes the audio bar for MainWindow-level wiring. Cross-page background-music
-    /// control lives in MainWindow's own music bar + 歌单 drawer, not in a second view of this bar.</summary>
-    internal AudioPlayerBar AudioBar => _audioBar;
-    private readonly System.Windows.Forms.Timer _audioBarRefreshTimer;
+    private readonly System.Windows.Forms.Timer _gridRefreshTimer;
     private readonly Label _emptyStateLabel;
 
     /// <summary>Card width per size (小 / 中 / 大), each 20% larger than the one before; the gap stays fixed.</summary>
@@ -137,8 +122,7 @@ public sealed partial class FilesPanel : UserControl
 
     /// <summary>Raised when the user double-clicks a file to play it standalone (no activity
     /// context — see <c>PlaybackEngine.RequestPlay(MediaFile)</c>'s own doc comment on what that
-    /// means for completion actions). Also raised by <see cref="_audioBar"/>'s play button when its
-    /// file isn't loaded yet (internal Preview playback).</summary>
+    /// means for completion actions).</summary>
     public event Action<MediaFile>? FilePlayRequested;
 
     /// <summary>"停止预览": stop the Preview monitor (Program is unaffected).</summary>
@@ -183,7 +167,6 @@ public sealed partial class FilesPanel : UserControl
         }
         Dock = DockStyle.Fill;
         AllowDrop = true;
-        // Transparent: the gaps between the 文件 card and the 音频播放区 card show the page glass behind.
         BackColor = Color.Transparent;
         Padding = new Padding(0);
 
@@ -197,11 +180,8 @@ public sealed partial class FilesPanel : UserControl
             Font = new Font(ModernUi.UiFontSemibold, 15F), BackColor = Color.Transparent,
         }, UiForegroundRole.Text);
         _countLabel = ModernUi.SetForegroundRole(new Label { AutoSize = true, Font = new Font(ModernUi.UiFont, 9.5F), BackColor = Color.Transparent }, UiForegroundRole.Muted);
-        // The 音频 tab shows audio files that reached the library by another path — import and
-        // drop route audio to the background-music playlists, never here, but older data and
-        // other paths can still put audio in the library, and it needs a visible entry.
-        MediaKind?[] filters = { null, MediaKind.Image, MediaKind.Video, MediaKind.Document, MediaKind.Audio };
-        var filterTabs = new SegmentedFilter(new[] { "全部", "图片", "视频", "文档", "音频" }) { Height = 34 };
+        MediaKind?[] filters = { null, MediaKind.Image, MediaKind.Video, MediaKind.Document };
+        var filterTabs = new SegmentedFilter(new[] { "全部", "图片", "视频", "文档" }) { Height = 34 };
         filterTabs.SelectedIndexChanged += (_, _) =>
         {
             _activeFilter = filters[filterTabs.SelectedIndex];
@@ -247,7 +227,7 @@ public sealed partial class FilesPanel : UserControl
             int w = header.ClientSize.Width, cy = (header.ClientSize.Height - 6) / 2;
             importButton.Width = importButton.PreferredContentWidth();
             pageTitle.Location = new Point(0, cy - pageTitle.Height / 2);
-            int fullFilter = Math.Min(filterTabs.MaximumWidth, 5 * S(58));
+            int fullFilter = Math.Min(filterTabs.MaximumWidth, filters.Length * S(58));
             // Narrow pages give up, in order: the count, the wide filter segments, the card-size
             // buttons, and finally the output-status chip — controls never overlap. The chip is
             // the last to go only because the title bar already shows the same output state
@@ -345,25 +325,7 @@ public sealed partial class FilesPanel : UserControl
         _grid.DragDrop += OnDragDrop;
         _grid.AllowDrop = true;
 
-        // 效果图的「音频播放区」是一张独立卡片：标题行（音频播放区 + 说明）+ 内嵌播放条，常驻显示——
-        // 没有音频时播放条显示「导入音频」占位，而不是整块隐藏。
-        _audioBar = new AudioPlayerBar(library, fileOpLog, playback) { Dock = DockStyle.Top };
-        _audioBar.AddToActivityTrackRequested += OnAddAudioToActivityTrack;
-        _audioBar.ImportRequested += ImportAudioViaDialog;
-        _audioBar.OpenLocationRequested += OpenLocation;
-        _audioBar.RemoveRequested += file => RemoveFromLibrary(new[] { file });
-        _audioBar.PlayRequested += file =>
-        {
-            FilePlayRequested?.Invoke(file); // internal Preview playback — never an external player
-            _audioBar.RefreshLiveState();
-        };
-
-        // Control.Controls.Add order determines Dock z-order for same-DockStyle siblings: the LAST
-        // one added claims its edge first. The grid (Fill) goes first so it takes whatever is left;
-        // the audio bar is added before the header so the header wins the top edge and the bar
-        // docks in the strip just under it.
         Controls.Add(_grid);
-        Controls.Add(_audioBar);
         Controls.Add(header);
 
         _emptyStateLabel = ModernUi.SetBackgroundRole(ModernUi.SetForegroundRole(new Label
@@ -378,26 +340,20 @@ public sealed partial class FilesPanel : UserControl
         _emptyStateLabel.BringToFront();
         Resize += (_, _) => PositionEmptyState();
 
-        // Not tied to this panel's own show/hide — MainWindow.ShowPanel fully removes/re-adds panels
-        // from _contentHost on every tab switch rather than hiding them (see that method), so there's
-        // no "became visible" hook to start/stop this against the way FloatingPreviewWindow.
-        // ShowForActiveOutput/HideForIdleOutput can for its own timer. Left running for this control's
-        // whole lifetime instead — same always-on-regardless-of-visibility precedent
-        // OverlayWindow._topMostReasserter already sets in this codebase, at a comparable 500ms/2s
-        // cadence to FloatingPreviewWindow's own polling.
-        _audioBarRefreshTimer = new System.Windows.Forms.Timer { Interval = 500 };
-        _audioBarRefreshTimer.Tick += (_, _) =>
+        // Keep preview and program badges current while the file grid is on screen.
+        _gridRefreshTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        _gridRefreshTimer.Tick += (_, _) =>
         {
-            _audioBar.RefreshLiveState();
+            if (Parent == null || !Visible) return;
             // Repaint the grid only when what is on the big screen changed (the 「大屏」 badge).
             string? programPath = ProgramFile?.Invoke()?.SourcePath;
-            if (programPath == _lastProgramPath && (!Visible ||
-                (ProgramPlayback?.Invoke() is not { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused }
-                 && _playback is not { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused }))) return;
+            if (programPath == _lastProgramPath
+                && ProgramPlayback?.Invoke() is not { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused }
+                && _playback is not { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused }) return;
             _lastProgramPath = programPath;
             _grid.Invalidate();
         };
-        _audioBarRefreshTimer.Start();
+        _gridRefreshTimer.Start();
 
         _visibleFileCheckTimer.Tick += (_, _) => _ = RefreshVisibleFileStatesAsync();
         _visibleFileCheckTimer.Start();
@@ -427,15 +383,14 @@ public sealed partial class FilesPanel : UserControl
                 _playback.FileStarted -= OnFileStarted;
                 _playback.StateChanged -= OnPreviewStateChanged;
             }
-            _audioBarRefreshTimer.Dispose();
+            _gridRefreshTimer.Dispose();
         }
         base.Dispose(disposing);
     }
 
     /// <summary>PLANNING.md §5's runtime monitor-hot-plug binding — called (at most once) from
     /// <c>MainWindow.AttachPlaybackEngine</c> when a display shows up after this Terminal already
-    /// started with none bound. The audio bar reads its playback engine fresh each tick and is also
-    /// re-pointed here via <see cref="AudioPlayerBar.AttachPlaybackEngine"/>. The current-file
+    /// started with none bound. The current-file
     /// highlight does subscribe to <see cref="PlaybackEngine.FileStarted"/>, so this method also
     /// moves that subscription from any previous engine to the newly attached one. <see cref="_grid"/>'s own double-click doesn't read <see cref="_playback"/> at all —
     /// it only raises <see cref="FilePlayRequested"/>, which <c>MainWindow</c>'s own subscriber
@@ -447,7 +402,6 @@ public sealed partial class FilesPanel : UserControl
         if (_playback != null) _playback.FileStarted -= OnFileStarted;
         _playback = playback;
         _playback.FileStarted += OnFileStarted;
-        _audioBar.AttachPlaybackEngine(playback);
         HighlightCurrentFile();
     }
 
@@ -651,11 +605,8 @@ public sealed partial class FilesPanel : UserControl
         _visibleThumbnailKeys.Clear();
         var items = new List<MediaGrid.Item>();
 
-        // Audio has its own persistent horizontal player area; keep it out of the visual-media
-        // thumbnail grid so the "全部" view does not duplicate audio as generic file cards.
-        // The 音频 tab is the one view that shows it.
         string search = _searchBox.Text.Trim();
-        foreach (var file in _library.Files.Where(f => (_activeFilter == MediaKind.Audio || f.Kind != MediaKind.Audio)
+        foreach (var file in _library.Files.Where(f => f.Kind != MediaKind.Audio
                      && (_activeFilter == null || f.Kind == _activeFilter)
                      && (search.Length == 0 || Path.GetFileName(f.SourcePath).Contains(search, StringComparison.OrdinalIgnoreCase))))
         {
@@ -664,14 +615,11 @@ public sealed partial class FilesPanel : UserControl
         }
         _grid.SetItems(items);
 
-        // FP-06: the count follows the current view (tab + search), not the whole library —
-        // on the 音频 tab it is the audio count, and with a search it is the match count.
         _countLabel.Text = $"{items.Count} 个文件";
-        RefreshAudioBar();
         HighlightCurrentFile();
         _emptyStateLabel.Text = search.Length > 0 ? $"没有名称包含“{search}”的文件"
             : _library.Files.Count == 0 ? "文件库还是空的\n\n点击“＋ 导入”或将文件拖到这里（音频会进入下方的背景音乐歌单）"
-            : _library.Files.All(f => f.Kind == MediaKind.Audio) ? "文件库里只有音频文件\n\n点「音频」筛选查看；新导入的音频会进入背景音乐歌单"
+            : _library.Files.All(f => f.Kind == MediaKind.Audio) ? "暂无图片、视频或文档\n\n请在下方的背景音乐歌单中导入音频"
             : "这一类还没有文件";
         _emptyStateLabel.Visible = _grid.Items.Count == 0;
         PositionEmptyState();
@@ -721,51 +669,6 @@ public sealed partial class FilesPanel : UserControl
         if (playing != null) _grid.EnsureVisible(playing);
         _grid.Invalidate();
     }
-
-    /// <summary>Rebinds the single <see cref="AudioPlayerBar"/> to the current audio files — called
-    /// from <see cref="Refresh_()"/> on the same cadence that rebuilds <see cref="_grid"/>. With no
-    /// audio files the bar stays visible and shows its「导入音频」placeholder.</summary>
-    private void RefreshAudioBar()
-    {
-        _audioBar.SetAudioFiles(_library.Files.Where(f => f.Kind == MediaKind.Audio).ToList());
-    }
-
-    /// <summary>音频区「＋ 加入活动音轨」：选一个活动，把这首音频的副本作为背景音乐
-    /// （<see cref="MediaFile.IsBackgroundAudio"/>）加入——与 <see cref="OnAddToActivityClick"/> 一样是
-    /// 独立副本，不引用文件库条目。</summary>
-    private void OnAddAudioToActivityTrack(MediaFile file)
-    {
-        if (_scenarioStore.Scenarios.Count == 0)
-        {
-            MessageBox.Show(this, "还没有活动方案，请先在「活动」页创建活动。", "加入活动音轨",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        using var dialog = new ActivityPickerDialog(_scenarioStore.Scenarios, _scenarioStore.CurrentScenarioId);
-        if (dialog.ShowDialog(this) != DialogResult.OK
-            || dialog.SelectedScenario == null || dialog.SelectedActivity == null)
-            return;
-
-        var addition = file.Clone();
-        addition.IsBackgroundAudio = true;
-        dialog.SelectedActivity.Files.Add(addition);
-        try { _scenarioRepository.Save(_scenarioStore); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            dialog.SelectedActivity.Files.Remove(addition);
-            MessageBox.Show(this, $"未加入活动音轨：{DataDirectory.Describe(ex)}", "方案保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-        _fileOpLog.LogActivityModified(dialog.SelectedScenario.Id, dialog.SelectedActivity.Id, dialog.SelectedActivity.Name);
-
-        // Pure success result: toast, not a modal (see ShowSuccessNotice / 审查 L-03).
-        ShowSuccessNotice(
-            $"已将 \"{Path.GetFileName(file.SourcePath)}\" 作为背景音乐加入活动 \"{dialog.SelectedActivity.Name}\"",
-            "加入活动音轨");
-    }
-
-
 
     private void PlayOrPreviewSelected()
     {

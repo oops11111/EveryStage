@@ -38,7 +38,7 @@ PLANNING.md §8.2只给了"通用/显示/播放行为/网络与设备/关于"五
 | `UI/EditPairedDevicePermissionsDialog.cs` | §7 | 配对之后修改已配对设备的信任/被投放/被监看这三个字段（见"已知风险"第70条）——之前只有首次配对时的 `PairingConfirmationDialog` 能设置它们 |
 | `UI/MainWindow.cs` | §8.1 | 主界面外壳：左侧导航(投屏开关/断/四个面板入口/状态) + 右侧内容区；关闭窗口只隐藏不退出进程（终端机要常驻），托盘菜单"打开主界面"或双击托盘图标可以召回；右下角托管`UI/ToastStack.cs`(§11"异常提示"，见"已知风险"第77条) |
 | `UI/ToastNotification.cs`、`UI/ToastStack.cs` | §11 | "右下角Toast通知栈"：按严重程度分色(红=严重/黄=提示)，可选的可执行按钮(重试/移除)——见"已知风险"第77条 |
-| `UI/Panels/FilesPanel.cs` | §8.2 | 文件面板：`ListView`缩略图网格 + 类型筛选(全部/图片/视频/文档/音频) + 导入对话框 + 从资源管理器拖拽导入 + 批量选择+移除(二次确认，见"已知风险"第79条) + 双击播放(`PlaybackEngine.RequestPlay`)，导入/移除都接入`FileOperationLogger` |
+| `UI/Panels/FilesPanel.cs` | §8.2 | 文件面板：`ListView`缩略图网格 + 类型筛选(全部/图片/视频/文档) + 导入对话框 + 从资源管理器拖拽导入 + 批量选择+移除(二次确认，见"已知风险"第79条) + 双击播放(`PlaybackEngine.RequestPlay`)，导入/移除都接入`FileOperationLogger` |
 | `UI/Panels/DevicesPanel.cs` | §8.2 | 设备面板：已配对设备列表(信任状态/被投放/被监看/配对时间) + 移除配对(接入`DeviceConnectionLogger.LogUnpaired`，见"已知风险"第74条) + 编辑权限(见"已知风险"第70条) |
 | `UI/Panels/ActivitiesPanel.cs` | §8.2 | 活动面板：方案选择器(切换/新建/另存为/删除) + `TreeView`活动/文件层级(真正可折叠、且折叠状态会持久化，见"已知风险"第72条) + 新建/重命名/删除活动 + 从文件库添加/移除文件 + 上移/下移排序 + 播放方式/音频属性/停留时长/完成后动作(见"已知风险"第55-57、61-62、71、73条) + 输出状态条；双击播放，接入`FileOperationLogger`记录方案/活动的增删改及播放属性变更 |
 | `UI/TextInputDialog.cs`, `UI/LibraryFilePickerDialog.cs` | — | 活动面板用到的两个小弹窗：单行文本输入(方案/活动命名)、从文件库选一个文件 |
@@ -1069,7 +1069,7 @@ Caster知道终端机确实收到了东西。
     BuildThumbnail(file))`，从未`Dispose`过。`ImageList.Images.Add`只是把传入`Image`的像素数据
     拷贝进它自己内部的原生image list句柄里，不会持有、也不会帮调用方释放传入的这个`Image`对象——
     调用方自己需要负责释放，这是.NET WinForms一个相当常见的坑。这次泄漏不是一次性的：
-    `Refresh_()`在每次点击分类筛选按钮（全部/图片/视频/文档/音频）、每次导入文件、每次移除文件
+    `Refresh_()`在每次点击分类筛选按钮（全部/图片/视频/文档）、每次导入文件、每次移除文件
     时都会重新执行一遍，`MainWindow`里每次用户切换到"文件"这个标签页也会调一次——在PLANNING.md
     §14.4本身就框定为"无人值守、长期不重启"的设备上，这种反复触发的小额泄漏正是最终会把进程的
     GDI对象配额耗尽（Windows对每个进程的GDI句柄数有上限，用尽后会出现界面绘制失败/崩溃）这类

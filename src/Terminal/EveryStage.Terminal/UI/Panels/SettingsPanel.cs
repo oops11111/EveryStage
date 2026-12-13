@@ -1,4 +1,5 @@
 using EveryStage.Discovery;
+using EveryStage.Rendering.Audio;
 using EveryStage.Terminal.Data;
 using EveryStage.Terminal.Display;
 using EveryStage.Terminal.Logging;
@@ -83,6 +84,13 @@ public sealed class SettingsPanel : UserControl
     private CheckBox? _globalEmergency;
     private CheckBox? _globalFadeToBlack;
     private bool _loading;
+    private Action? _refreshSection;
+    private Action? _refreshNavigation;
+    private Task? _deviceRefresh;
+    internal Func<IReadOnlyList<AudioOutputDevice>> ReadAudioOutputs { get; init; } = AudioOutputDevices.Enumerate;
+    private IReadOnlyList<AudioOutputDevice>? _devices;
+
+    internal void RefreshTheme() => _refreshNavigation?.Invoke();
 
     /// <summary>Shows a toast in the main window (the 10 s 撤销 offer after a risky change).</summary>
     public Func<string, ToastSeverity, ToastAction[], ToastNotification?>? ShowToast { get; set; }
@@ -93,6 +101,7 @@ public sealed class SettingsPanel : UserControl
 
     public SettingsPanel(SettingsStore settingsStore, DeviceIdentity identity)
     {
+        DoubleBuffered = true;
         _settingsStore = settingsStore;
         _identity = identity;
         Dock = DockStyle.Fill;
@@ -138,10 +147,10 @@ public sealed class SettingsPanel : UserControl
 
         // --- 外观 ---
         _themeComboBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Visible = false };
-        _themeComboBox.Items.AddRange(new object[] { "浅色", "深色", "舞台", "跟随系统" });
+        _themeComboBox.Items.AddRange(new object[] { "冰川白", "石墨黑", "舞台蓝", "跟随系统" });
         _themeComboBox.SelectedIndex = Math.Clamp((int)settings.Theme, 0, _themeComboBox.Items.Count - 1);
         var themeCards = new FlowLayoutPanel { Height = 112, WrapContents = true, BackColor = Color.Transparent, Margin = Padding.Empty };
-        foreach (var (name, theme) in new[] { ("跟随系统", AppTheme.System), ("浅色", AppTheme.Light), ("深色", AppTheme.Dark), ("舞台", AppTheme.Tech) })
+        foreach (var (name, theme) in new[] { ("跟随系统", AppTheme.System), ("冰川白", AppTheme.Light), ("石墨黑", AppTheme.Dark), ("舞台蓝", AppTheme.Tech) })
         {
             var card = new ThemePreviewCard(name, (int)theme, () => _themeComboBox.SelectedIndex, index =>
             {
@@ -150,11 +159,12 @@ public sealed class SettingsPanel : UserControl
             })
             {
                 Size = new Size(148, 104),
-                Margin = new Padding(0, 0, 12, 0),
+                Margin = new Padding(0, 0, 10, 10),
             };
             themeCards.Controls.Add(card);
         }
-        var appearance = Section("外观", "即时生效", UiForegroundRole.Accent);
+        var appearance = Section("主题", "即时生效", UiForegroundRole.Accent);
+        sectionTitles[^1] = "外观";
         appearance.MinimumLogicalWidth = 280;
         appearance.AddBlock(themeCards);
         appearance.AddNote("「跟随系统」跟随 Windows 应用的浅色或深色模式，切换时即时生效；不跟随系统强调色。");
@@ -371,7 +381,6 @@ public sealed class SettingsPanel : UserControl
         var diagnostics = Section("诊断");
         diagnostics.AddBlock(_diagnosticsLabel);
         diagnostics.AddButtons(refreshDiagnosticsButton, exportLogsButton);
-        RefreshDiagnostics();
 
         // --- 备份与恢复 ---
         var restoreDefaults = new RoundedActionButton { Text = "恢复默认", Width = 96, Height = 30 };
@@ -416,12 +425,7 @@ public sealed class SettingsPanel : UserControl
         heading.Controls.Add(_savedLabel);
 
         // --- 分区分页导航 (D-03) ---
-        // Paging instead of search: the section set is fixed and small, and live operation needs a
-        // stable, known position for every setting — an operator mid-show must be able to go
-        // straight to 热键 without hunting. Search could layer on top later; the nav never depends
-        // on it. The selected highlight is maintained by hand below: a theme switch re-paints
-        // controls from the new palette and can wash the highlight back to the default button look
-        // — cosmetic only (which section is shown never changes), and the next click restores it.
+        // Keep the selected section highlighted across live palette changes.
         var navButtons = new List<Button>();
         var nav = new FlowLayoutPanel
         {
@@ -429,25 +433,51 @@ public sealed class SettingsPanel : UserControl
             WrapContents = false, BackColor = Color.Transparent, Padding = new Padding(0, 8, 8, 0),
         };
 
-        void SelectSection(int index)
+        int selected = -1;
+        _refreshNavigation = () =>
         {
-            for (int i = 0; i < sections.Count; i++) sections[i].Visible = i == index;
-            // P-07: the Resize handler skips hidden sections, so fit the newly shown one now,
-            // at the page's current width (same formula as that handler).
-            sections[index].FitToWidth(SectionWidth(sections[index]));
-            // A previously hidden section still contributes its old scroll extent
-            // for one layout pass. Reconcile it before focus scrolls to the slider.
-            page.PerformLayout();
+            var palette = ModernUi.PaletteFor(this);
             for (int i = 0; i < navButtons.Count; i++)
             {
-                if (i == index)
-                {
-                    navButtons[i].BackColor = ModernUi.NavActive;
-                    navButtons[i].ForeColor = ModernUi.AccentText;
-                }
-                else ModernUi.StyleButton(navButtons[i]); // unselected: re-style back to the default look
+                var button = navButtons[i];
+                bool active = i == selected;
+                button.BackColor = active ? palette.AccentFill : palette.Surface;
+                button.ForeColor = active ? palette.AccentFillForeground : palette.Text;
+                button.FlatAppearance.BorderColor = active ? palette.AccentFill : palette.Border;
             }
+        };
+        _refreshSection = () =>
+        {
+            if (sections[selected] == output)
+            {
+                _loading = true;
+                try { PopulateMonitorComboBox(_settingsStore.Current.PreferredMonitorDeviceName); }
+                finally { _loading = false; }
+                _ = RefreshAudioOutputsAsync();
+            }
+            else if (sections[selected] == diagnostics) RefreshDiagnostics();
+        };
+
+        void SelectSection(int index)
+        {
+            if (selected == index) return;
+            page.SuspendLayout();
+            try
+            {
+                if (selected < 0)
+                {
+                    foreach (var section in sections) section.Visible = false;
+                }
+                else sections[selected].Visible = false;
+                selected = index;
+                sections[index].FitToWidth(SectionWidth(sections[index]));
+                sections[index].Visible = true;
+                _refreshNavigation();
+            }
+            finally { page.ResumeLayout(true); }
+            page.PerformLayout();
             page.AutoScrollPosition = Point.Empty;
+            _refreshSection();
         }
 
         for (int i = 0; i < sections.Count; i++)
@@ -1028,29 +1058,6 @@ public sealed class SettingsPanel : UserControl
         }
     }
 
-    /// <summary>Call whenever this panel becomes the visible one (<c>MainWindow.ShowPanel</c>) — same
-    /// convention as <c>FilesPanel.Refresh_()</c>/<c>DevicesPanel.Refresh_()</c> (trailing underscore
-    /// to avoid colliding with <see cref="Control.Refresh"/>, which repaints rather than reloads
-    /// data). Only the "显示"标签页's monitor list actually needs this: it's the one piece of this
-    /// panel's UI state built from something other than <see cref="_settingsStore"/>/<see cref="_identity"/>
-    /// (live hardware, via <see cref="MonitorService.GetAll"/>), so it's the only part that could ever
-    /// go stale purely from time passing while this panel instance sits reused-but-not-visible — see
-    /// this class's history for why "枚举一次，永不刷新" was a real bug, not a hypothetical one.
-    ///
-    /// Re-enumerating doesn't just re-run <see cref="PopulateMonitorComboBox"/> with the last-SAVED
-    /// preference (that would silently discard whatever the user has picked in this dropdown but not
-    /// yet clicked "保存设置" for, every single time they navigate away and back) — it re-populates
-    /// around whatever is CURRENTLY selected in the combo box instead, so an unsaved in-progress
-    /// choice survives a refresh as long as that monitor is still connected, and only resets to
-    /// "自动选择" if the selected monitor genuinely disappeared.
-    ///
-    /// NOTE: this assumes <see cref="MonitorService.GetAll"/> (backed by WinForms'
-    /// <see cref="Screen.AllScreens"/>) actually returns freshly-enumerated hardware on each call
-    /// rather than some internal cache that only invalidates on a real display-change notification —
-    /// .NET's own docs describe <c>Screen</c> as listening for <c>WM_DISPLAYCHANGE</c> to invalidate
-    /// its cache, which should make repeated calls correct in a normal WinForms message-pump app like
-    /// this one, but this sandbox has no way to verify that behavior against a real monitor
-    /// unplug/replug on an actual Windows machine.</summary>
     /// <summary>DEV-23: the ~30 s clipboard-clear timer (created once, restarted on every
     /// successful copy). A WinForms timer ticks on the UI thread, which clipboard access
     /// requires; the tick guards against a disposed panel, since the timer is not owned by
@@ -1096,48 +1103,58 @@ public sealed class SettingsPanel : UserControl
         _slideTransitionPicker.FocusDuration();
     }
 
-    public void Refresh_()
+    // Do not scan audio endpoints or the log directory when opening Appearance.
+    public void Refresh_() => _refreshSection?.Invoke();
+
+    internal Task RefreshAudioOutputsAsync()
     {
-        // Every change is already saved, so the stored value is what the lists show again.
-        _loading = true;
-        try
+        if (_deviceRefresh is { IsCompleted: false }) return _deviceRefresh;
+        return _deviceRefresh = LoadDevicesAsync();
+    }
+
+    private async Task LoadDevicesAsync()
+    {
+        string? error = null;
+        try { _devices = await Task.Run(ReadAudioOutputs); }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException
+            or UnauthorizedAccessException)
         {
-            PopulateMonitorComboBox(_settingsStore.Current.PreferredMonitorDeviceName);
-            PopulateAudioOutputs(_settingsStore.Current.AudioOutputDeviceId);
+            _devices = Array.Empty<AudioOutputDevice>();
+            error = "设备列表暂不可用，请稍后重新打开输出与播放";
         }
-        finally { _loading = false; }
-        RefreshDiagnostics();
+        if (IsDisposed || Disposing || _audioOutputComboBox.IsDisposed) return;
+        _audioOutputComboBox.AccessibleDescription = error;
+        // Use the current choice, even if it changed during the scan.
+        PopulateAudioOutputs(_settingsStore.Current.AudioOutputDeviceId);
     }
 
     private void PopulateAudioOutputs(string? preferredId)
     {
         _refreshingAudioOutputs = true;
+        _audioOutputComboBox.BeginUpdate();
         try
         {
             _audioOutputComboBox.Items.Clear();
-            _audioOutputComboBox.AccessibleDescription = null;
             _audioOutputComboBox.Items.Add(new AudioOutputItem(null, "跟随系统默认设备"));
-            try
-            {
-                foreach (var device in EveryStage.Rendering.Audio.AudioOutputDevices.Enumerate())
+            if (_devices != null)
+                foreach (var device in _devices)
                     _audioOutputComboBox.Items.Add(new AudioOutputItem(device.Id, device.Name));
-            }
-            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
-            {
-                _audioOutputComboBox.AccessibleDescription = "设备列表暂不可用，请稍后重新打开设置";
-            }
             int index = 0;
             if (!string.IsNullOrEmpty(preferredId))
             {
                 index = _audioOutputComboBox.Items.Cast<AudioOutputItem>().ToList().FindIndex(item => item.Id == preferredId);
                 if (index < 0)
                 {
-                    index = _audioOutputComboBox.Items.Add(new AudioOutputItem(preferredId, "已选择的设备不可用（将使用系统默认）"));
+                    index = _audioOutputComboBox.Items.Add(new AudioOutputItem(preferredId, _devices == null ? "已选设备（等待读取）" : "已选择的设备不可用（将使用系统默认）"));
                 }
             }
             _audioOutputComboBox.SelectedIndex = index;
         }
-        finally { _refreshingAudioOutputs = false; }
+        finally
+        {
+            _audioOutputComboBox.EndUpdate();
+            _refreshingAudioOutputs = false;
+        }
     }
 
     private void OnAudioOutputChanged(object? sender, EventArgs e)
@@ -1333,7 +1350,9 @@ public sealed class SettingsPanel : UserControl
             bool selected = _selectedIndex() == _index;
             var theme = UiPalette.For((AppTheme)_index);
             var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
-            using var cardFill = new SolidBrush(Color.FromArgb(202, ModernUi.Surface));
+            var palette = ModernUi.PaletteFor(this);
+            using var cardFill = new SolidBrush(selected && !palette.IsHighContrast
+                ? ModernUi.Mix(palette.Surface, palette.Accent, 0.10f) : palette.SurfaceRaised);
             using var border = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2F : 1F);
             using var cardPath = new GraphicsPath();
             int S(int v) => LogicalToDeviceUnits(v);
@@ -1358,7 +1377,7 @@ public sealed class SettingsPanel : UserControl
                 using var darkHalf = new GraphicsPath();
                 darkHalf.AddPolygon(new[] { new Point(preview.Right, preview.Top), new Point(preview.Right, preview.Bottom),
                     new Point(preview.Left + preview.Width / 3, preview.Bottom), new Point(preview.Left + preview.Width * 2 / 3, preview.Top) });
-                var clip = g.Clip;
+                using var clip = g.Clip;
                 g.SetClip(darkHalf, CombineMode.Intersect);
                 DrawThemePreview(g, preview, UiPalette.For(AppTheme.Dark));
                 g.Clip = clip;
@@ -1367,10 +1386,17 @@ public sealed class SettingsPanel : UserControl
 
             TextRenderer.DrawText(g, _title, Font, new Rectangle(S(10), preview.Bottom + S(6), Width - S(20), titleHeight),
                 ModernUi.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            if (selected)
+            {
+                int r = S(8), x = Width - S(21), y = preview.Bottom + S(6) + titleHeight / 2;
+                using var dot = new SolidBrush(palette.AccentFill);
+                using var tick = new Pen(palette.AccentFillForeground, S(2));
+                g.FillEllipse(dot, x - r, y - r, 2 * r, 2 * r);
+                g.DrawLines(tick, new[] { new Point(x - S(4), y), new Point(x - S(1), y + S(3)), new Point(x + S(4), y - S(3)) });
+            }
             AccessibleName = selected ? _title + "，已选中" : _title;
             if (Focused && ShowFocusCues)
             {
-                var palette = ModernUi.PaletteFor(this);
                 using var focus = new Pen(palette.IsHighContrast ? ForeColor : palette.Focus, 2) { DashStyle = DashStyle.Dot };
                 g.DrawRectangle(focus, Rectangle.Inflate(ClientRectangle, -S(4), -S(4)));
             }
@@ -1378,18 +1404,35 @@ public sealed class SettingsPanel : UserControl
 
         private static void DrawThemePreview(Graphics g, Rectangle preview, UiPalette theme)
         {
-            using (var previewFill = new SolidBrush(theme.Background)) g.FillRectangle(previewFill, preview);
-            using (var railFill = new SolidBrush(theme.Rail)) g.FillRectangle(railFill, preview.X, preview.Y, 7, preview.Height);
-            using (var glassFill = new SolidBrush(theme.GlassTint))
-                g.FillRectangle(glassFill, preview.X + 13, preview.Y + 7, preview.Width - 20, preview.Height - 14);
-            using (var textBrush = new SolidBrush(theme.Text))
+            // Miniature of the actual rail, media grid, music strip and two monitors.
+            void Fill(Color color, int x, int y, int w, int h)
             {
-                // Proportional, so the mock text never runs into the accent swatch on the narrower cards.
-                g.FillRectangle(textBrush, preview.X + 17, preview.Y + 12, preview.Width * 35 / 100, 5);
-                g.FillRectangle(textBrush, preview.X + 17, preview.Y + 24, preview.Width * 45 / 100, 4);
+                using var brush = new SolidBrush(color);
+                g.FillRectangle(brush, preview.X + x * preview.Width / 100, preview.Y + y * preview.Height / 100,
+                    Math.Max(1, w * preview.Width / 100), Math.Max(1, h * preview.Height / 100));
             }
-            using (var accentBrush = new SolidBrush(theme.Accent))
-                g.FillRectangle(accentBrush, preview.Right - 43, preview.Y + 17, 31, 17);
+            Fill(theme.Background, 0, 0, 100, 100);
+            Fill(theme.Rail, 0, 0, 13, 100);
+            Fill(theme.Accent, 3, 10, 7, 15);
+            Fill(theme.Muted, 4, 39, 5, 8);
+            Fill(theme.Muted, 4, 58, 5, 8);
+            Fill(theme.Text, 17, 10, 19, 6);
+            Fill(theme.Accent, 47, 7, 16, 13);
+            for (int i = 0; i < 6; i++)
+            {
+                int x = 17 + i % 3 * 16, y = 27 + i / 3 * 27;
+                Fill(theme.SurfaceRaised, x, y, 14, 23);
+                Fill(ModernUi.Mix(theme.Surface, theme.Accent, i == 0 ? 0.95f : 0.32f), x + 1, y + 2, 12, 12);
+                Fill(theme.Muted, x + 2, y + 17, 8, 3);
+            }
+            Fill(theme.Accent, 17, 86, 46, 5);
+            Fill(Color.FromArgb(15, 19, 26), 67, 0, 33, 100);
+            for (int i = 0; i < 2; i++)
+            {
+                int y = 6 + 46 * i;
+                Fill(ModernUi.Mix(theme.Accent, Color.Black, 0.66f), 70, y, 27, 32);
+                Fill(i == 0 ? theme.Preview : theme.ProgramBorder, 70, y + 35, 14, 4);
+            }
         }
     }
 

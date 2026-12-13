@@ -386,6 +386,63 @@ internal static class DocumentTests
         Console.WriteLine("PASS: global emergency hotkey registers, falls back to the hook on conflict, releases and retries");
     }
 
+    public static void TestFileSettings()
+    {
+        string root = Directory.CreateTempSubdirectory("EveryStage-Appearance-").FullName;
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            var settings = new SettingsStore(Path.Combine(root, "settings.json"));
+            var saved = settings.Current.Clone();
+            saved.AudioOutputDeviceId = "mock-endpoint";
+            settings.Save(saved);
+            int reads = 0;
+            using var gate = new ManualResetEventSlim();
+            using var panel = new SettingsPanel(settings, new EveryStage.Discovery.DeviceIdentity
+                { DeviceId = Guid.NewGuid(), DeviceName = "Test" })
+            {
+                ReadAudioOutputs = () =>
+                {
+                    Interlocked.Increment(ref reads);
+                    gate.Wait(3000);
+                    return [new EveryStage.Rendering.Audio.AudioOutputDevice("mock-endpoint", "模拟输出")];
+                },
+            };
+            panel.CreateControl();
+            panel.Refresh_();
+            TestSettingsPanelThemeRoles(panel);
+            Require(reads == 0, "Appearance must not enumerate audio endpoints");
+            Descendants(panel).OfType<Button>().Single(b => b.Text == "输出与播放").PerformClick();
+            Require(WaitFor(() => Volatile.Read(ref reads) == 1, 2000), "Opening Output did not request devices");
+            Task first = panel.RefreshAudioOutputsAsync();
+            Require(!first.IsCompleted && ReferenceEquals(first, panel.RefreshAudioOutputsAsync()),
+                "Audio enumeration blocked the UI or started a second scan");
+            gate.Set();
+            Require(WaitFor(() => first.IsCompleted, 5000) && first.IsCompletedSuccessfully && reads == 1,
+                "Deferred audio device list failed");
+            var combo = Descendants(panel).OfType<ComboBox>().Single(c => c.AccessibleName == "音频输出设备");
+            Require(combo.SelectedItem?.ToString() == "模拟输出" && settings.Current.AudioOutputDeviceId == "mock-endpoint",
+                "Device refresh lost the persisted output");
+            Console.WriteLine("PASS: Appearance skips device enumeration, Output coalesces scans and preserves selection");
+
+            var library = new FileLibraryStore(Path.Combine(root, "files.json"));
+            using var files = new FilesPanel(library, new EveryStage.Terminal.Logging.FileOperationLogger(root), new ScenarioStore(),
+                new ScenarioRepository(Path.Combine(root, "scenarios.json")), null);
+            var filter = FindByTypeName(files, "SegmentedFilter")!;
+            var labels = (string[])filter.GetType().GetField("_labels", System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.NonPublic)!.GetValue(filter)!;
+            Require(labels.SequenceEqual(new[] { "全部", "图片", "视频", "文档" })
+                && FindByTypeName(files, "AudioPlayerBar") == null, "File page still contains audio UI");
+            Console.WriteLine("PASS: File library has four visual filters and no inline audio bar");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+            Directory.Delete(root, true);
+        }
+    }
+
     private static void TestAudioOutputSettings(string directory)
     {
         string path = Path.Combine(directory, "audio-ui-settings.json");
@@ -395,6 +452,8 @@ internal static class DocumentTests
         settings.Save(missing);
         using var panel = new SettingsPanel(settings, new EveryStage.Discovery.DeviceIdentity { DeviceId = Guid.NewGuid(), DeviceName = "测试" });
         TestSettingsPanelThemeRoles(panel);
+        var scan = panel.RefreshAudioOutputsAsync();
+        Require(WaitFor(() => scan.IsCompleted, 5000) && scan.IsCompletedSuccessfully, "Audio device list did not load");
         var combo = (ComboBox)typeof(SettingsPanel).GetField("_audioOutputComboBox", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(panel)!;
         Require(combo.SelectedItem?.ToString()?.Contains("不可用") == true && settings.Current.AudioOutputDeviceId == missing.AudioOutputDeviceId,
             "An unavailable selected audio device was silently discarded in settings.");
@@ -426,6 +485,9 @@ internal static class DocumentTests
                 name.BackColor = Color.Magenta;
                 ThemeManager.Apply(panel, theme);
                 var palette = UiPalette.For(theme);
+                var active = Descendants(panel).OfType<Button>().Single(b => b.Text == "外观");
+                Require(active.BackColor == palette.AccentFill && active.ForeColor == palette.AccentFillForeground,
+                    $"Active settings section lost its highlight in {theme}");
                 Require(about.ForeColor == palette.Muted && slide.ForeColor == palette.Text && heading.ForeColor == palette.Text
                     && name.ForeColor == palette.Text && name.BackColor == palette.Surface,
                     $"Settings labels or device name lost explicit colour roles in {theme}.");
@@ -1762,6 +1824,10 @@ internal static class DocumentTests
                 $"监看 column controls overflow at {size.Width}×{size.Height}.");
             foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light, AppTheme.Tech })
             {
+                // Exercise the real selector on this temporary test store so the check mark
+                // matches the theme shown, including on the second screenshot size.
+                var selector = (SettingsPanel)type.GetField("_settingsPanel", flags)!.GetValue(window)!;
+                typeof(SettingsPanel).GetMethod("SelectTheme", flags)!.Invoke(selector, [ (int)theme ]);
                 applyTheme.Invoke(window, new object[] { theme });
                 foreach (string page in pages)
                 {

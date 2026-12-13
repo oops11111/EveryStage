@@ -31,23 +31,29 @@ internal sealed record UiPalette(
     public static UiPalette For(AppTheme theme) => ThemeManager.HighContrast ? SystemContrast() : Normal(theme);
     internal static UiPalette Normal(AppTheme theme) => ThemeManager.Resolve(theme) switch
     {
+        // Light: cool porcelain panels with cobalt focus.
         AppTheme.Light => new(
-            Color.FromArgb(246, 248, 251), Color.FromArgb(250, 252, 255), Color.FromArgb(255, 255, 255),
-            Color.FromArgb(249, 251, 254), Color.FromArgb(202, 215, 229), Color.FromArgb(28, 39, 55),
-            Color.FromArgb(99, 115, 136), Color.FromArgb(43, 109, 209), Color.FromArgb(206, 61, 72),
-            Color.FromArgb(148, 104, 16), Color.FromArgb(22, 125, 82), Color.FromArgb(202, 255, 255, 255))
-            { AccentFill = Color.FromArgb(43, 109, 209), Preview = Color.FromArgb(22, 125, 82), PreviewForeground = Color.White },
+            Color.FromArgb(235, 242, 254), Color.FromArgb(224, 236, 255), Color.White,
+            Color.FromArgb(244, 248, 255), Color.FromArgb(169, 193, 229), Color.FromArgb(14, 36, 75),
+            Color.FromArgb(70, 92, 126), Color.FromArgb(17, 83, 215), Color.FromArgb(189, 42, 61),
+            Color.FromArgb(137, 87, 4), Color.FromArgb(10, 112, 75), Color.FromArgb(209, 248, 252, 255))
+            { AccentFill = Color.FromArgb(17, 83, 215), Focus = Color.FromArgb(17, 83, 215),
+              Preview = Color.FromArgb(22, 125, 82), PreviewForeground = Color.White },
+        // Stage: deep blue surfaces and cyan highlights.
         AppTheme.Tech => new(
-            Color.FromArgb(5, 16, 30), Color.FromArgb(7, 29, 48), Color.FromArgb(10, 38, 61),
-            Color.FromArgb(13, 48, 75), Color.FromArgb(25, 82, 112), Color.FromArgb(220, 244, 255),
-            Color.FromArgb(125, 177, 202), Color.FromArgb(0, 190, 255), Color.FromArgb(230, 73, 94),
-            Color.FromArgb(255, 196, 61), Color.FromArgb(35, 219, 164), Color.FromArgb(202, 8, 40, 64))
-            { AccentFill = Color.FromArgb(11, 94, 142), DangerFill = Color.FromArgb(180, 40, 56) },
+            Color.FromArgb(3, 18, 46), Color.FromArgb(6, 35, 76), Color.FromArgb(7, 40, 79),
+            Color.FromArgb(12, 55, 102), Color.FromArgb(35, 108, 169), Color.FromArgb(234, 248, 255),
+            Color.FromArgb(160, 200, 237), Color.FromArgb(30, 220, 255), Color.FromArgb(255, 110, 130),
+            Color.FromArgb(255, 207, 84), Color.FromArgb(55, 225, 165), Color.FromArgb(205, 7, 41, 82))
+            { AccentFill = Color.FromArgb(0, 100, 157), Focus = Color.FromArgb(30, 220, 255),
+              DangerFill = Color.FromArgb(180, 40, 56) },
+        // Dark: neutral graphite with warm amber selection. Keep warning yellow distinct.
         _ => new(
-            Color.FromArgb(9, 11, 14), Color.FromArgb(14, 17, 21), Color.FromArgb(19, 23, 29),
-            Color.FromArgb(27, 33, 40), Color.FromArgb(64, 74, 86), Color.FromArgb(239, 243, 247),
-            Color.FromArgb(162, 174, 188), Color.FromArgb(63, 125, 233), Color.FromArgb(232, 104, 127),
-            Color.FromArgb(240, 180, 60), Color.FromArgb(55, 222, 120), Color.FromArgb(202, 19, 23, 29)),
+            Color.FromArgb(16, 17, 20), Color.FromArgb(23, 24, 27), Color.FromArgb(32, 33, 37),
+            Color.FromArgb(44, 45, 50), Color.FromArgb(78, 81, 89), Color.FromArgb(249, 247, 243),
+            Color.FromArgb(187, 190, 198), Color.FromArgb(255, 165, 54), Color.FromArgb(255, 117, 134),
+            Color.FromArgb(255, 224, 100), Color.FromArgb(73, 225, 144), Color.FromArgb(210, 33, 34, 38))
+            { AccentFill = Color.FromArgb(160, 72, 8), Focus = Color.FromArgb(255, 177, 76) },
     };
 
     private static UiPalette SystemContrast() => new(

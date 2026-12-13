@@ -108,6 +108,7 @@ public static class ThemeManager
     private static void RefreshThemeAwareControls(Control control)
     {
         if (control is EveryStage.Terminal.UI.Panels.ActivitiesPanel activities) activities.RefreshTheme();
+        if (control is EveryStage.Terminal.UI.Panels.SettingsPanel settings) settings.RefreshTheme();
         if (control is SharedPreviewDock previewDock) previewDock.RefreshTheme();
         if (control is PresenterStrip presenter) presenter.RefreshTheme();
         foreach (Control child in control.Controls) RefreshThemeAwareControls(child);

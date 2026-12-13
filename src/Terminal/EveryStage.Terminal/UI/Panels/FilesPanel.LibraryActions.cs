@@ -14,23 +14,6 @@ public sealed partial class FilesPanel
         ImportPaths(dialog.FileNames);
     }
 
-    /// <summary>音频区空状态的「导入音频」：同 <see cref="ImportViaDialog"/>，只是默认筛选音频格式。</summary>
-    private void ImportAudioViaDialog()
-    {
-        using var dialog = new OpenFileDialog
-        {
-            // FP-07: audio never enters the file library — it goes to the background-music
-            // playlist (see ImportPaths). The title must say so, or the operator watches the
-            // audio bar stay empty and concludes the import failed.
-            Multiselect = true, Title = "导入音频到背景音乐",
-            Filter = "音频文件|*.mp3;*.wav;*.flac;*.aac;*.m4a;*.wma|所有文件|*.*",
-        };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        ImportPaths(dialog.FileNames);
-    }
-
-    // One file card inside its grid tile, per the design: 12px between cards, the thumbnail (16:10)
-    // edge to edge at the top, then the name (with ⋯) and a muted meta line.
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
         e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
@@ -50,8 +33,7 @@ public sealed partial class FilesPanel
         RemoveFromLibrary(SelectedFiles());
     }
 
-    /// <summary>Confirm, remove, log, refresh — shared by the grid (selection) and the audio
-    /// selector (one audio file).</summary>
+    /// <summary>Confirm and remove selected entries from the visual media library.</summary>
     private void RemoveFromLibrary(IReadOnlyList<MediaFile> files)
     {
         if (files.Count == 0) return;
