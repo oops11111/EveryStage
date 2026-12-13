@@ -122,13 +122,14 @@ internal sealed class SlideTransitionPicker : Control
         int y = 0;
         _effectsLabel = new Rectangle(0, y, leftWidth, S(20));
         y += S(26);
-        int gap = S(12), cardWidth = (leftWidth - 2 * gap) / 3, thumbHeight = cardWidth * 9 / 16;
-        int cardHeight = thumbHeight + S(66);
+        bool compact = leftWidth < S(350);
+        int gap = S(compact ? 6 : 12), cardWidth = (leftWidth - 2 * gap) / 3, thumbHeight = cardWidth * 9 / 16;
+        int cardHeight = thumbHeight + S(compact ? 86 : 66);
         _cards = Enumerable.Range(0, 3).Select(i => new Rectangle(i * (cardWidth + gap), y, cardWidth, cardHeight)).ToArray();
         y += cardHeight + S(18);
         _directionsLabel = new Rectangle(0, y, leftWidth, S(20));
         y += S(26);
-        int dirGap = S(8), dirWidth = (leftWidth - 3 * dirGap) / 4;
+        int dirGap = S(compact ? 4 : 8), dirWidth = (leftWidth - 3 * dirGap) / 4;
         _directions = Enumerable.Range(0, 4).Select(i => new Rectangle(i * (dirWidth + dirGap), y, dirWidth, S(56))).ToArray();
         y += S(56) + S(6);
         _hint = new Rectangle(0, y, leftWidth, S(20));
@@ -230,10 +231,12 @@ internal sealed class SlideTransitionPicker : Control
                 using var pen = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2f : 1f);
                 g.DrawPath(pen, path);
             }
-            var thumb = new Rectangle(card.X + S(10), card.Y + S(10), card.Width - S(20), (card.Width - S(20)) * 9 / 16);
+            int inset = S(card.Width < S(110) ? 5 : 10);
+            int imageWidth = card.Width - inset * 2;
+            var thumb = new Rectangle(card.X + inset, card.Y + inset, imageWidth, imageWidth * 9 / 16);
             DrawStill(g, thumb, (SlideTransitionEffect)i, 0.5f);
             var name = new Rectangle(thumb.X, thumb.Bottom + S(6), thumb.Width, S(22));
-            TextRenderer.DrawText(g, EffectNames[i] + (selected ? "  ✓" : ""), nameFont, name, selected ? ModernUi.AccentText : ModernUi.Text,
+            TextRenderer.DrawText(g, EffectNames[i] + (selected && card.Width >= S(100) ? "  ✓" : ""), nameFont, name, selected ? ModernUi.AccentText : ModernUi.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
             TextRenderer.DrawText(g, EffectDescriptions[i], smallFont, new Rectangle(thumb.X, name.Bottom, thumb.Width, card.Bottom - name.Bottom - S(6)),
                 ModernUi.Muted, TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);

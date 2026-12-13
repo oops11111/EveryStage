@@ -1751,6 +1751,8 @@ internal static class DocumentTests
         {
             window.Size = size;
             Pump(150);
+            if (window.Size != size)
+                Console.WriteLine($"INFO: Requested {size.Width}x{size.Height}, captured {window.Width}x{window.Height} (desktop limit)");
             Require(topRowButton.Bottom <= ((Control)dock).ClientSize.Height,
                 $"监看 column controls overflow at {size.Width}×{size.Height}.");
             foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light, AppTheme.Tech })
@@ -1806,7 +1808,7 @@ internal static class DocumentTests
                     }
                     using var shot = new Bitmap(window.Width, window.Height);
                     window.DrawToBitmap(shot, new Rectangle(Point.Empty, window.Size));
-                    shot.Save(Path.Combine(output, $"{size.Width}x{size.Height}-{theme}-{page.TrimStart('_').Replace("Panel", "")}.png"), ImageFormat.Png);
+                    shot.Save(Path.Combine(output, $"{shot.Width}x{shot.Height}-{theme}-{page.TrimStart('_').Replace("Panel", "")}.png"), ImageFormat.Png);
                     if (page == "_settingsPanel")
                     {
                         // Settings now shows one section at a time. Scrolling a hidden picker
@@ -1816,13 +1818,17 @@ internal static class DocumentTests
                         Require(!picker.Visible, "Settings screenshot did not start on Appearance");
                         settingsPage.RevealSlideTransition();
                         Pump(150);
+                        var viewport = (ScrollableControl)picker.Parent!.Parent!;
+                        var bounds = viewport.RectangleToClient(picker.RectangleToScreen(picker.ClientRectangle));
+                        Require(bounds.Left >= 0 && bounds.Right <= viewport.ClientSize.Width && !viewport.HorizontalScroll.Visible,
+                            $"PPT settings clipped horizontally: picker {bounds} in {viewport.ClientSize} at {window.Size}, {theme}");
                         Require(picker.Visible && picker.Width > 0 && picker.Height > 0
                             && settingsPage.RectangleToScreen(settingsPage.ClientRectangle)
                                 .IntersectsWith(picker.RectangleToScreen(picker.ClientRectangle)),
                             $"PPT transition controls not visible for {theme} at {size}");
                         using var slides = new Bitmap(window.Width, window.Height);
                         window.DrawToBitmap(slides, new Rectangle(Point.Empty, window.Size));
-                        slides.Save(Path.Combine(output, $"{size.Width}x{size.Height}-{theme}-settings-transitions.png"), ImageFormat.Png);
+                        slides.Save(Path.Combine(output, $"{slides.Width}x{slides.Height}-{theme}-settings-transitions.png"), ImageFormat.Png);
                         Descendants(settingsPage).OfType<Button>().Single(b => b.Text == "外观").PerformClick();
                         Pump(100);
                         Require(!picker.Visible, "PPT transitions remained visible after returning to Appearance");
@@ -1905,7 +1911,7 @@ internal static class DocumentTests
         Require(library.Files[^1].Id == order[0], "文件库 reorder to the end failed.");
 
         applyTheme.Invoke(window, new object[] { AppTheme.Dark });
-        // L-06 三档截图对比的最小两档：上面的主循环按窗口 Size 覆盖 1440×900 与 1024×640 两档，
+        // L-06 主循环请求 1440×900 与 1024×640，实际尺寸受运行环境限制，使用位图实际宽高命名。
         // 这里再按 ClientSize 补 960×600（主窗口 MinimumSize 对应的最小客户区）和 1024×640 两轮，
         // 各截流程/文件/设置三页。发布时把这批图与大档截图一起人工对比，及早发现小窗口下控件被
         // 截断或重叠的回归——这类问题自动断言很难逐页兜住，靠的就是改版时三档并排看。
@@ -1924,10 +1930,21 @@ internal static class DocumentTests
             {
                 window.ClientSize = clientSize;
                 Pump(150);
-                string suffix = $"{clientSize.Width}x{clientSize.Height}";
+                string suffix = $"{window.Width}x{window.Height}";
                 CapturePageAtCurrentSize("_activitiesPanel", $"activities-{suffix}.png");
                 CapturePageAtCurrentSize("_filesPanel", $"files-{suffix}.png");
                 CapturePageAtCurrentSize("_settingsPanel", $"settings-{suffix}.png");
+                var settingsPage = (SettingsPanel)type.GetField("_settingsPanel", flags)!.GetValue(window)!;
+                settingsPage.RevealSlideTransition();
+                Pump(150);
+                var picker = Descendants(settingsPage).OfType<SlideTransitionPicker>().Single();
+                var viewport = (ScrollableControl)picker.Parent!.Parent!;
+                Require(picker.Visible && !viewport.HorizontalScroll.Visible,
+                    $"PPT settings need horizontal scrolling at {window.Size}");
+                using var transitions = new Bitmap(window.Width, window.Height);
+                window.DrawToBitmap(transitions, new Rectangle(Point.Empty, window.Size));
+                transitions.Save(Path.Combine(output, $"settings-transitions-{suffix}.png"), ImageFormat.Png);
+                Descendants(settingsPage).OfType<Button>().Single(b => b.Text == "外观").PerformClick();
             }
         }
         finally

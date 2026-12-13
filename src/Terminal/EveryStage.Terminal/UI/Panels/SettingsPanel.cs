@@ -119,13 +119,19 @@ public sealed class SettingsPanel : UserControl
             page.Controls.Add(section);
             return section;
         }
+        // Only reserve the scrollbar if it is not already deducted from ClientSize.
+        // Appearance and slide transitions can wrap; fixed-width editors keep their fallback.
+        int SectionWidth(SettingsSection section)
+        {
+            int reserve = page.VerticalScroll.Visible ? 0 : SystemInformation.VerticalScrollBarWidth;
+            return Math.Max(LogicalToDeviceUnits(section.MinimumLogicalWidth), page.ClientSize.Width - reserve - 4);
+        }
         page.Resize += (_, _) =>
         {
-            int width = Math.Max(LogicalToDeviceUnits(420), page.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
             page.SuspendLayout();
             // P-07: hidden sections (all but the selected one, since D-03 paging) are skipped —
             // SelectSection fits a section at the current width when it becomes visible.
-            foreach (var section in sections) if (section.Visible) section.FitToWidth(width);
+            foreach (var section in sections) if (section.Visible) section.FitToWidth(SectionWidth(section));
             page.ResumeLayout();
             page.PerformLayout();
         };
@@ -149,6 +155,7 @@ public sealed class SettingsPanel : UserControl
             themeCards.Controls.Add(card);
         }
         var appearance = Section("外观", "即时生效", UiForegroundRole.Accent);
+        appearance.MinimumLogicalWidth = 280;
         appearance.AddBlock(themeCards);
         appearance.AddNote("「跟随系统」跟随 Windows 应用的浅色或深色模式，切换时即时生效；不跟随系统强调色。");
         appearance.Controls.Add(_themeComboBox);
@@ -268,6 +275,7 @@ public sealed class SettingsPanel : UserControl
         var slides = Section("PPT 翻页过场", "下次翻页生效", UiForegroundRole.Accent);
         slides.AddRow("转场来源", "统一后，所有演示文稿的翻页动画一致（静态幻灯片和大屏原生放映都适用）；单个文件仍可在「文档播放设置」里改回原转场",
             null, null, _slideTransitionSource);
+        slides.MinimumLogicalWidth = 280;
         slides.AddBlock(_slideTransitionPicker);
         slides.AddRow("「平滑（Morph）」转场的页面", "平滑转场让同一物体在两页之间移动，属于内容本身，替换后画面会跳变", null, null, _keepMorph);
         slides.AddRow("自动换片的页面", "PPT 里设置了「N 秒后自动换片」的页，换页时机无法提前得知，保留原转场更自然", null, null, _keepAutoAdvance);
@@ -426,8 +434,7 @@ public sealed class SettingsPanel : UserControl
             for (int i = 0; i < sections.Count; i++) sections[i].Visible = i == index;
             // P-07: the Resize handler skips hidden sections, so fit the newly shown one now,
             // at the page's current width (same formula as that handler).
-            int fitWidth = Math.Max(LogicalToDeviceUnits(420), page.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
-            sections[index].FitToWidth(fitWidth);
+            sections[index].FitToWidth(SectionWidth(sections[index]));
             for (int i = 0; i < navButtons.Count; i++)
             {
                 if (i == index)
@@ -850,6 +857,8 @@ public sealed class SettingsPanel : UserControl
         private readonly List<(Control Item, int Kind)> _items = new(); // 0 block, 1 row, 2 note, 3 buttons
         private readonly List<int> _dividers = new();
 
+        public int MinimumLogicalWidth { get; set; } = 420;
+
         public SettingsSection(string title, string? effect, UiForegroundRole effectRole)
         {
             _title = title;
@@ -978,8 +987,7 @@ public sealed class SettingsPanel : UserControl
             int controlsWidth = _controls.Sum(c => c.Width + gap);
             // U1-10: when the controls don't leave room for the minimum description text, the
             // row stacks — description full-width on top, controls on their own line under it
-            // (combos shrink to fit) — instead of the controls covering the description. The
-            // 420 px floor and the page's horizontal-scroll fallback are untouched.
+            // (combos shrink to fit) — instead of the controls covering the description.
             bool stacked = controlsWidth + S(24) + S(160) > width;
             int textWidth = stacked ? width : Math.Max(S(160), width - controlsWidth - S(24));
             _title.Location = new Point(0, S(12));
