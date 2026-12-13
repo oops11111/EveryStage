@@ -28,6 +28,7 @@ public sealed class MusicChannel : IDisposable
     private double _fadeOut = 1.0;       // 1 = no fade-out; 0 = silent (then stopped)
     private double _outputDim = 1.0;     // DEV-18 FTB dim: 1 = full; 0 = silent (BGM stays loaded)
     private bool _fadingOut;
+    private volatile bool _disposed;
     private int _generation;             // bumps on every Play/Stop, so stale completions are ignored
     private (string Track, TimeSpan Position, int Generation)? _waitingAudioOutput;
 
@@ -41,18 +42,8 @@ public sealed class MusicChannel : IDisposable
             settingsStore.DefaultAudioOutputChanged += OnDefaultAudioOutputChanged;
         }
         _ui = SynchronizationContext.Current;
-        // The generation is read on the playback thread when the event fires: a completion that was
-        // already on its way when the operator skipped to another track must not skip that one too.
-        _audio.PlaybackCompleted += () =>
-        {
-            int generation = Volatile.Read(ref _generation);
-            Post(() => { if (generation == _generation) OnTrackCompleted(); });
-        };
-        _audio.PlaybackFailed += ex =>
-        {
-            int generation = Volatile.Read(ref _generation);
-            Post(() => { if (generation == _generation) OnTrackFailed(ex); });
-        };
+        _audio.PlaybackCompleted += () => PostForCurrentPlayback(OnTrackCompleted);
+        _audio.PlaybackFailed += ex => PostForCurrentPlayback(() => OnTrackFailed(ex));
         _timer = new System.Windows.Forms.Timer { Interval = 100 };
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
@@ -236,12 +227,12 @@ public sealed class MusicChannel : IDisposable
 
     private void OnDefaultAudioOutputChanged(string _)
     {
+        if (_disposed) return;
         if (_waitingAudioOutput is { } waiting && waiting.Generation == _generation
             && string.Equals(waiting.Track, CurrentTrack, StringComparison.OrdinalIgnoreCase)
             && _audio.TryResumeOnDefault(waiting.Position, waiting.Track, TrackFade, _audio.IsPaused))
         {
             _waitingAudioOutput = null;
-            _generation++;
             IsPlaying = true;
             LastError = null;
             _settingsStore?.NotifyAudioOutputFallback("背景音乐输出设备已恢复，已从中断位置继续播放。");
@@ -250,7 +241,6 @@ public sealed class MusicChannel : IDisposable
         }
         if (IsPlaying && _audio.TryMoveToCurrentDefault())
         {
-            _generation++;
             Changed?.Invoke();
         }
     }
@@ -296,14 +286,27 @@ public sealed class MusicChannel : IDisposable
 
     private void ApplyVolume() => _audio.Volume = (float)(Library.Volume * _duck * _fadeOut * _outputDim);
 
-    private void Post(Action action)
+    // Play and Stop invalidate the track. Seek and device recovery can restart the
+    // decoder for the same track, so its playback generation must also match.
+    private void PostForCurrentPlayback(Action action)
     {
-        if (_ui != null) _ui.Post(_ => action(), null);
-        else action();
+        if (_disposed) return;
+        int track = Volatile.Read(ref _generation);
+        int playback = _audio.PlaybackGeneration;
+        void Dispatch()
+        {
+            if (!_disposed && track == _generation && playback == _audio.PlaybackGeneration) action();
+        }
+        if (_ui != null) _ui.Post(_ => Dispatch(), null);
+        else Dispatch();
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        IsPlaying = false;
+        _waitingAudioOutput = null;
         if (_settingsStore != null) _settingsStore.DefaultAudioOutputChanged -= OnDefaultAudioOutputChanged;
         _timer.Dispose();
         _audio.Dispose();

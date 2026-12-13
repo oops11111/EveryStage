@@ -33,7 +33,7 @@ static async Task RunTests()
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "worker")
     {
         TestBoundedJoin();
-        PlaybackWorkerTests.Run();
+        await PlaybackWorkerTests.RunAsync();
         return;
     }
     await PassthroughTests.RunAsync();
@@ -42,7 +42,7 @@ static async Task RunTests()
     TestAspectRatioSizing();
     TestAudioOutputSelection();
     TestBoundedJoin();
-    PlaybackWorkerTests.Run();
+    await PlaybackWorkerTests.RunAsync();
     await TestHttpControl();
     string directory = Path.Combine(Path.GetTempPath(), "EveryStage-WindowsTests", Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(directory);
