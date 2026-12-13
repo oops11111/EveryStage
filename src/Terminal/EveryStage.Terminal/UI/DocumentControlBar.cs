@@ -287,10 +287,10 @@ internal sealed class DocumentControlBar : Panel
                     break;
             }
             AddToggle("实时同步", "大屏实时跟随预览 / 编辑（关闭后需点“更新大屏”）", () => _sync.LiveSync,
-                () => _sync.SetLiveSync(!_sync.LiveSync), () => _sync.ProgramShowsSameDocument);
-            AddToggle("冻结大屏", "大屏保持当前画面；预览中可以继续翻页、修改", () => _sync.Frozen, _sync.ToggleFreeze, () => _sync.ProgramShowsSameDocument);
+                () => _sync.SetLiveSync(!_sync.LiveSync), () => _sync.CanControlOutput);
+            AddToggle("冻结大屏", "大屏保持当前画面；预览中可以继续翻页、修改", () => _sync.Frozen, _sync.ToggleFreeze, () => _sync.CanControlOutput);
             AddButton("更新大屏", "把预览的当前位置 / 最新画面送到大屏", _sync.UpdateProgram,
-                () => _sync.ProgramShowsSameDocument && (!_sync.LiveSync || _sync.Frozen));
+                () => _sync.CanControlOutput && (!_sync.LiveSync || _sync.Frozen));
             if (status.Format == DocumentFormat.Word)
                 // OP-08: the old tooltip promised the preview/editor would be kept — the
                 // button is wired to the full StopProgramOutput (both windows stop), so the

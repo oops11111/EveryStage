@@ -71,6 +71,11 @@ public sealed class DocumentProgramSync
 
     /// <summary>Program follows (true) or waits for "更新大屏" (false).</summary>
     public bool LiveSync => Program?.DocumentLiveSync ?? true;
+
+    // A passthrough show paints the external screen itself. Holding or updating
+    // the captured frame in Terminal cannot change what the audience sees.
+    public bool CanControlOutput => ProgramShowsSameDocument
+        && Program?.DocumentMode != DocumentPlaybackMode.PassthroughShow;
     public bool Frozen => Program?.DocumentFrozen ?? false;
 
     private void OnPreviewMoved(PdfViewportState state)
@@ -88,14 +93,14 @@ public sealed class DocumentProgramSync
 
     public void SetLiveSync(bool live)
     {
-        if (Program is not { } program) return;
+        if (Program is not { } program || program.DocumentMode == DocumentPlaybackMode.PassthroughShow) return;
         program.SetDocumentLiveSync(live);
         if (live && ProgramShowsSameDocument && _preview.PdfView is { } view) program.ApplyPdfState(view.State);
     }
 
     public void ToggleFreeze()
     {
-        if (Program is not { } program) return;
+        if (Program is not { } program || program.DocumentMode == DocumentPlaybackMode.PassthroughShow) return;
         if (program.DocumentFrozen) UpdateProgram();
         else program.FreezeDocumentOutput();
     }
@@ -103,7 +108,7 @@ public sealed class DocumentProgramSync
     /// <summary>"更新大屏": Program takes Preview's position (PDF) or the newest editor / show picture.</summary>
     public void UpdateProgram()
     {
-        if (Program is not { } program) return;
+        if (Program is not { } program || program.DocumentMode == DocumentPlaybackMode.PassthroughShow) return;
         if (ProgramShowsSameDocument && _preview.PdfView is { } view) program.ApplyPdfState(view.State);
         program.UpdateDocumentOutput();
     }

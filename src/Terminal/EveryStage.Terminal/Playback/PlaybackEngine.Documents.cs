@@ -1039,7 +1039,7 @@ public sealed partial class PlaybackEngine
     public void SetDocumentLiveSync(bool live)
     {
         DocumentLiveSync = live;
-        if (live) DocumentFrozen = false;
+        if (live) ReleaseDocumentFreeze();
         if (live) ShowLatestOfficeFrame(force: true);
         RaiseDocumentChanged();
     }
@@ -1047,15 +1047,27 @@ public sealed partial class PlaybackEngine
     /// <summary>"冻结大屏": hold the current picture.</summary>
     public void FreezeDocumentOutput()
     {
+        if (DocumentFrozen || DocumentMode == DocumentPlaybackMode.PassthroughShow) return;
         DocumentFrozen = true;
+        _documentAutoTimer?.Stop();
         RaiseDocumentChanged();
+    }
+
+    // Freeze and transport pause are independent. Reset the continuous scroll clock
+    // here so that time spent frozen cannot cause a jump on the first resumed tick.
+    private void ReleaseDocumentFreeze()
+    {
+        if (!DocumentFrozen) return;
+        DocumentFrozen = false;
+        _documentAutoLastTick = DateTime.UtcNow;
+        if (!_documentAutoPaused) _documentAutoTimer?.Start();
     }
 
     /// <summary>"更新大屏" for a live document: take the editor's / show's newest picture now and follow
     /// live again when live sync is on.</summary>
     public void UpdateDocumentOutput()
     {
-        DocumentFrozen = false;
+        ReleaseDocumentFreeze();
         ShowLatestOfficeFrame(force: true);
         RaiseDocumentChanged();
     }
@@ -1267,7 +1279,7 @@ public sealed partial class PlaybackEngine
         _documentAutoLastTick = DateTime.UtcNow;
         timer.Tick += (_, _) =>
         {
-            if (!ReferenceEquals(timer, _documentAutoTimer) || !ReferenceEquals(file, _currentFile) || _documentAutoPaused) return;
+            if (!ReferenceEquals(timer, _documentAutoTimer) || !ReferenceEquals(file, _currentFile) || _documentAutoPaused || DocumentFrozen) return;
             if (smooth && _pdfView is { } view)
             {
                 var now = DateTime.UtcNow;
@@ -1293,8 +1305,8 @@ public sealed partial class PlaybackEngine
             if (_officeSession is SlideShowSession show && show.Status == OfficeSessionStatus.Ready) _ = show.NextStepAsync();
         };
         _documentAutoTimer = timer;
-        _documentAutoPaused = false;
-        timer.Start();
+        _documentAutoPaused = IsPaused;
+        if (!DocumentFrozen && !_documentAutoPaused) timer.Start();
     }
 
     private void FinishDocument(MediaFile file, DocumentPlaybackSettings settings)
@@ -1321,6 +1333,7 @@ public sealed partial class PlaybackEngine
     {
         if (_documentAutoTimer == null) return false;
         _documentAutoPaused = true;
+        _documentAutoTimer.Stop();
         return true;
     }
 
@@ -1329,6 +1342,7 @@ public sealed partial class PlaybackEngine
         if (_documentAutoTimer == null) return false;
         _documentAutoPaused = false;
         _documentAutoLastTick = DateTime.UtcNow;
+        if (!DocumentFrozen) _documentAutoTimer.Start();
         return true;
     }
 

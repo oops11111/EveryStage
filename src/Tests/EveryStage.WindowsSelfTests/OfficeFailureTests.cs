@@ -231,6 +231,47 @@ public static class OfficeFailureTests
         public void Post(Action action) => action();
     }
 
+    // Drive one timer tick deterministically without a display, a message pump or actual playback.
+    internal static void CheckDocumentFreeze(string root, PdfDocumentView view)
+    {
+        var output = new MemoryOutput();
+        using var surface = output.ContentSurface;
+        using var program = new PlaybackEngine(PlaybackChannel.Program, output, null,
+            new SettingsStore(Path.Combine(root, "settings.json")), new ScenarioStore(), new OutputStateMachine(), root);
+        var file = new MediaFile { SourcePath = Path.Combine(root, "range.pdf"), Kind = MediaKind.Document };
+        Set(program, "_currentFile", file);
+        Set(program, "_pdfView", view);
+        Set(program, "_documentMode", DocumentPlaybackMode.Pdf);
+        Set(program, "<State>k__BackingField", PlaybackChannelState.Playing);
+        try
+        {
+            var settings = new DocumentPlaybackSettings { SecondsPerPage = 60 };
+            typeof(PlaybackEngine).GetMethod("ArmDocumentAutoTimer", Instance)!.Invoke(program, [file, settings]);
+            var timer = (System.Windows.Forms.Timer)typeof(PlaybackEngine).GetField("_documentAutoTimer", Instance)!.GetValue(program)!;
+            void Tick() => typeof(System.Windows.Forms.Timer).GetMethod("OnTick", Instance)!.Invoke(timer, [EventArgs.Empty]);
+            int page = view.CurrentPage;
+            program.FreezeDocumentOutput();
+            Tick();
+            Check(view.CurrentPage == page && !timer.Enabled, "Frozen PDF advanced on an automatic tick");
+            program.Pause();
+            program.UpdateDocumentOutput();
+            Tick();
+            Check(view.CurrentPage == page && program.IsPaused, "Unfreezing resumed a paused document");
+            program.Resume();
+            Tick();
+            Check(view.CurrentPage == page + 1 && timer.Enabled, "Unfrozen PDF failed to resume automatic advance");
+            program.FreezeDocumentOutput();
+            program.SetDocumentLiveSync(true);
+            Check(timer.Enabled && !program.DocumentFrozen, "Live sync left the automatic timer frozen");
+            Console.WriteLine("PASS: Frozen PDF holds through automatic ticks and respects independent pause");
+        }
+        finally
+        {
+            typeof(PlaybackEngine).GetMethod("StopDocumentAutoTimer", Instance)!.Invoke(program, null);
+            Set(program, "_pdfView", null);
+        }
+    }
+
     private static async Task DirectLifecycleAsync()
     {
         var sessions = Manager();
@@ -281,6 +322,13 @@ public static class OfficeFailureTests
             Console.WriteLine("PASS: Program snapshot preserves the on-air slide");
             Set(program, "<IsPassthroughHandoff>k__BackingField", true);
             Set(program, "<State>k__BackingField", PlaybackChannelState.Playing);
+            Set(program, "_documentMode", DocumentPlaybackMode.PassthroughShow);
+            var sync = new DocumentProgramSync(program, () => program);
+            Check(sync.ProgramShowsSameDocument && !sync.CanControlOutput, "Passthrough offered capture controls");
+            sync.ToggleFreeze();
+            sync.SetLiveSync(false);
+            Check(!program.DocumentFrozen && program.DocumentLiveSync, "Passthrough changed local capture state");
+            Console.WriteLine("PASS: Passthrough does not offer capture-only sync or freeze");
             int handoffs = 0;
             program.PassthroughHandoffChanged += () => handoffs++;
             typeof(PlaybackEngine).GetMethod("OnOfficeSessionChanged", Instance)!.Invoke(program, null);
