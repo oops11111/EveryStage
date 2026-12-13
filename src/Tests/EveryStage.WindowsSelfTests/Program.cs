@@ -24,17 +24,25 @@ Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") switch
 {
     "operator" => "Operator UI self-tests passed; remaining suites not run.",
     "passthrough" => "Passthrough coordination tests passed; no Office or media output started.",
+    "worker" => "Playback worker tests passed; no media output started.",
     _ => "Windows content self-tests passed.",
 });
 
 static async Task RunTests()
 {
+    if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "worker")
+    {
+        TestBoundedJoin();
+        PlaybackWorkerTests.Run();
+        return;
+    }
     await PassthroughTests.RunAsync();
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "passthrough") return;
     TestBoundedQueue();
     TestAspectRatioSizing();
     TestAudioOutputSelection();
     TestBoundedJoin();
+    PlaybackWorkerTests.Run();
     await TestHttpControl();
     string directory = Path.Combine(Path.GetTempPath(), "EveryStage-WindowsTests", Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(directory);

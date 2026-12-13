@@ -52,8 +52,7 @@ public sealed class AudioContentController : IDisposable
     // should ever take, while staying well under that 5-second ceiling.
     private static readonly long AheadBudgetTicks = TimeSpan.TicksPerSecond;
 
-    private CancellationTokenSource? _playbackCts;
-    private Thread? _playbackThread;
+    private PlaybackWorker? _worker;
     private AudioDecodeSource? _source;
     private string? _sourcePath;
     private AudioPlaybackClock? _audioClock;
@@ -209,110 +208,70 @@ public sealed class AudioContentController : IDisposable
     internal void PlayPrepared(AudioDecodeSource source, string path, TimeSpan? fadeDuration = null, TimeSpan startAt = default, bool startPaused = false)
     {
         _recoveryAttempted = false;
-        AudioPlaybackClock audioClock;
+        _source = source;
+        _sourcePath = path;
         try
         {
-            audioClock = OpenOutput(source);
+            _audioClock = OpenOutput(source);
+            _fadeDuration = fadeDuration is { Ticks: > 0 } ? fadeDuration : null;
+            _totalDuration = source.TryGetDuration();
+            _seekBaseTicks = startAt > TimeSpan.Zero && source.TrySeek(startAt) ? startAt.Ticks : 0;
+            _seekTargetTicks = _seekBaseTicks;
+            _paused = startPaused;
+            StartPlaybackThread(source, _audioClock);
         }
         catch
         {
-            // The source already holds the file open and an MFStartup reference (audit B-20).
-            source.Dispose();
+            Stop();
             throw;
         }
-        _fadeDuration = fadeDuration is { Ticks: > 0 } ? fadeDuration : null;
-        // A zero-or-negative fade has nothing to ramp over, so it's treated as "no fade in/out"
-        // rather than risking a divide-by-zero in ComputeFadeMultiplier.
-        _totalDuration = source.TryGetDuration();
-        // Take (Preview -> Program) starts the Program copy where Preview was.
-        _seekBaseTicks = startAt > TimeSpan.Zero && source.TrySeek(startAt) ? startAt.Ticks : 0;
-        _seekTargetTicks = _seekBaseTicks;
-        _paused = startPaused;
-        _fadeMultiplier = _fadeDuration.HasValue ? ComputeFadeMultiplier(_seekBaseTicks) : 1.0;
-        audioClock.Volume = EffectiveVolume; // see _volume's own doc comment — a fresh clock otherwise starts at full volume regardless of what was set for the previous file.
-        _source = source;
-        _sourcePath = path;
-        _audioClock = audioClock;
-
-        StartPlaybackThread(source, audioClock);
     }
 
-    /// <summary>Best-effort "跳转到指定位置" (PLANNING.md §8.2's "进度") — returns false (no-op) if
-    /// nothing is currently playing, or if <see cref="AudioDecodeSource.TrySeek"/> itself fails (see
-    /// that method's own doc comment on why this is, if anything, an even less-verified Media
-    /// Foundation call than <see cref="AudioDecodeSource.TryGetDuration"/>). <paramref
-    /// name="position"/> is clamped to non-negative; there is no upper clamp against
-    /// <see cref="_totalDuration"/> even when known — seeking past the real end of the file just
-    /// makes the very next <see cref="AudioDecodeSource.ReadNextChunk"/> report end-of-stream almost
-    /// immediately, which <see cref="RunPlaybackLoopCore"/> already handles correctly as ordinary
-    /// completion, so there is no failure mode an explicit clamp would actually be preventing.
-    ///
-    /// Unlike <see cref="Play"/>, this does NOT tear down and reopen <see cref="_source"/> — it
-    /// seeks the SAME already-open decode source in place, then only rebuilds
-    /// <see cref="_audioClock"/> (a fresh <see cref="AudioPlaybackClock"/>/WASAPI output) and the
-    /// background playback thread around it. This is necessary, not just an optimization:
-    /// <see cref="AudioPlaybackClock.PositionTicks"/> is WASAPI's own hardware-rendered-bytes
-    /// counter for THIS clock instance — it only ever counts forward from 0 as audio is actually
-    /// rendered, with no way to jump it backward or forward. Reusing the old clock after seeking the
-    /// decode source would mean <see cref="RunPlaybackLoopCore"/>'s own pacing wait (comparing
-    /// <see cref="AudioPlaybackClock.PositionTicks"/> against the next chunk's, now much
-    /// larger-or-smaller, timestamp) would either spin silently for however long the seek jumped, or
-    /// immediately dump a large batch of chunks — audibly broken either way. A fresh clock starts
-    /// its own position counter over from 0, so <see cref="_seekBaseTicks"/> tracks the offset
-    /// needed to convert "this clock's own position" back into "position within the file", which
-    /// <see cref="CurrentPosition"/> and <see cref="ComputeFadeMultiplier"/> both need.
-    ///
-    /// Does not preserve pause state on its own — a paused <see cref="AudioPlaybackClock"/> that
-    /// gets replaced here is simply gone, and the new one defaults to playing.
-    /// <c>PlaybackEngine</c>'s own seek-triggering method is responsible for re-calling
-    /// <see cref="Pause"/> immediately afterward if the caller was paused before seeking, since only
-    /// <c>PlaybackEngine</c> (via its own <c>IsPaused</c>) actually tracks that state — this class
-    /// never has.</summary>
+    /// <summary>Quiesce the reader before seeking. Keep the buffered clock and timeline if
+    /// the reader refuses the position. A successful seek needs a fresh WASAPI clock because
+    /// its hardware position only advances. Both paths preserve pause.</summary>
     public bool TrySeekTo(TimeSpan position) => TrySeekTo(position, reportFailure: true);
 
     private bool TrySeekTo(TimeSpan position, bool reportFailure)
     {
-        if (_source == null || _audioClock == null) return false;
+        if (_source is not { } source || _audioClock is not { } clock || _timeline is not { } timeline
+            || _worker?.IsCurrent == true) return false;
         if (position < TimeSpan.Zero) position = TimeSpan.Zero;
-        if (!_source.TrySeek(position)) return false;
+        if (!StopWorker())
+        {
+            if (reportFailure) PlaybackFailed?.Invoke(new TimeoutException("音频解码线程未能及时停止，已取消跳转。"));
+            return false;
+        }
 
-        StopPlaybackThreadAndClock();
-
-        _seekBaseTicks = position.Ticks;
-        _seekTargetTicks = position.Ticks;
-        AudioPlaybackClock audioClock;
         try
         {
-            audioClock = OpenOutput(_source);
+            if (!source.TrySeek(position))
+            {
+                StartWorker(source, clock, timeline);
+                return false;
+            }
+
+            ReleaseClock();
+            _seekBaseTicks = _seekTargetTicks = position.Ticks;
+            _audioClock = OpenOutput(source);
+            StartPlaybackThread(source, _audioClock);
+            return true;
         }
         catch (Exception ex)
         {
-            // The old playback thread and clock are already gone. Escaping to the caller (a UI event
-            // handler) used to leave the channel "playing" with nothing running and no error card (audit
-            // B-21); report it the way a mid-play failure is reported instead.
+            Stop();
             if (reportFailure) PlaybackFailed?.Invoke(ex);
             return false;
         }
-        // Computed up front (rather than left at some default and corrected on the next loop
-        // iteration, tens of milliseconds later) so a seek landing inside the fade-in/fade-out
-        // window doesn't produce a brief, audible full-volume blip before the first real chunk
-        // corrects it.
-        _fadeMultiplier = _fadeDuration.HasValue ? ComputeFadeMultiplier(_seekBaseTicks) : 1.0;
-        audioClock.Volume = EffectiveVolume;
-        _audioClock = audioClock;
-
-        StartPlaybackThread(_source, audioClock);
-        return true;
     }
 
     /// <summary>One bounded retry after a selected device disappears, preserving the last audible position.</summary>
     internal bool TryRecoverOnDefault()
     {
-        if (_recoveryAttempted || Thread.CurrentThread == _playbackThread
+        if (_recoveryAttempted || _worker?.IsCurrent == true
             || _audioClock is not { IsFaulted: true, SelectedDeviceId: not null }) return false;
         _recoveryAttempted = true;
-        // PlaybackFailed is posted from this worker just before it exits; wait before seeking its source.
-        if (!BoundedJoin.Join(_playbackThread, "audio playback thread")) return false;
+        // TrySeekTo joins the failed worker before touching its reader.
         var position = CurrentPosition;
         _recoveringToDefault = true;
         try { return TrySeekTo(position, reportFailure: false); }
@@ -333,7 +292,7 @@ public sealed class AudioContentController : IDisposable
 
     private bool TryOpenCurrentDefault(TimeSpan? resumePosition, bool allowFaulted)
     {
-        if (_sourcePath == null || _source == null || Thread.CurrentThread == _playbackThread) return false;
+        if (_sourcePath == null || _source == null || _worker?.IsCurrent == true) return false;
         if (!allowFaulted && _audioClock is not { SelectedDeviceId: null }) return false;
         AudioDecodeSource? replacement = null;
         AudioPlaybackClock? clock = null;
@@ -343,19 +302,27 @@ public sealed class AudioContentController : IDisposable
             clock = new AudioPlaybackClock(replacement.AudioSampleRate, replacement.AudioChannels);
             var position = resumePosition ?? CurrentPosition;
             if (!replacement.TrySeek(position)) return false;
-            var newFade = _fadeDuration.HasValue ? ComputeFadeMultiplier(position.Ticks) : 1.0;
-            clock.Volume = _muted ? 0f : (float)(_volume * newFade * _outputDim);
+            // The previous device stays live until the replacement has opened and sought.
+            // After this handoff each resource has exactly one owner, even if Start throws.
             var oldSource = _source;
             bool joined = StopPlaybackThreadAndClock();
             _source = replacement;
             replacement = null;
-            _seekBaseTicks = _seekTargetTicks = position.Ticks;
-            _fadeMultiplier = newFade;
             _audioClock = clock;
-            StartPlaybackThread(_source, clock);
             clock = null;
-            if (joined) oldSource.Dispose();
-            return true;
+            _seekBaseTicks = _seekTargetTicks = position.Ticks;
+            try
+            {
+                if (joined) oldSource.Dispose();
+                StartPlaybackThread(_source, _audioClock);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Stop();
+                if (!allowFaulted) PlaybackFailed?.Invoke(ex);
+                return false;
+            }
         }
         catch (Exception) { return false; }
         finally { clock?.Dispose(); replacement?.Dispose(); }
@@ -413,36 +380,40 @@ public sealed class AudioContentController : IDisposable
         _paused = false;
     }
 
-    /// <summary>Shared teardown between <see cref="Stop"/> and <see cref="TrySeekTo"/> — the latter
-    /// deliberately stops here, not at <see cref="Stop"/>, since it must NOT dispose
-    /// <see cref="_source"/> (already seeked in place and still needed by the new playback thread it
-    /// is about to start).</summary>
-    /// <returns>False when the playback thread did not end in time (<see cref="BoundedJoin"/>): it was
-    /// abandoned together with its clock, which is then not disposed.</returns>
-    private bool StopPlaybackThreadAndClock()
+    private bool StopWorker()
     {
-        _playbackCts?.Cancel();
-        bool joined = BoundedJoin.Join(_playbackThread, "audio playback thread");
-        _playbackThread = null;
-        if (joined) _playbackCts?.Dispose();
-        _playbackCts = null;
-
-        if (joined) _audioClock?.Dispose();
-        _audioClock = null;
-        _timeline = null;
+        bool joined = _worker?.Stop() ?? true;
+        _worker = null;
+        if (!joined)
+        {
+            // The abandoned worker may still be in ReadSample. A later Stop or seek must
+            // never reclaim its source or clock just because the thread field is now null.
+            _source = null;
+            _audioClock = null;
+            _timeline = null;
+        }
         return joined;
     }
 
-    /// <summary>Shared startup between <see cref="Play"/> and <see cref="TrySeekTo"/> — assumes the
-    /// caller has already assigned <see cref="_audioClock"/>/<see cref="_source"/> (or, for
-    /// <see cref="TrySeekTo"/>, kept the existing <see cref="_source"/>) and set
-    /// <see cref="_seekBaseTicks"/> appropriately.</summary>
+    private void ReleaseClock()
+    {
+        var clock = _audioClock;
+        _audioClock = null;
+        _timeline = null;
+        clock?.Dispose();
+    }
+
+    private bool StopPlaybackThreadAndClock()
+    {
+        if (!StopWorker()) return false;
+        ReleaseClock();
+        return true;
+    }
+
     private void StartPlaybackThread(AudioDecodeSource source, AudioPlaybackClock audioClock)
     {
-        Interlocked.Increment(ref _playbackGeneration);
-        var cts = new CancellationTokenSource();
-        _playbackCts = cts;
-
+        _fadeMultiplier = _fadeDuration.HasValue ? ComputeFadeMultiplier(_seekBaseTicks) : 1.0;
+        audioClock.Volume = EffectiveVolume;
         // While paused (Play(startPaused) or a seek during pause) the fresh clock is NOT started: starting
         // and immediately pausing races NAudio's playback thread, which calls IAudioClient::Start on its own
         // thread and can do so after our Stop — audio then plays on while reported "paused". Resume()
@@ -450,12 +421,17 @@ public sealed class AudioContentController : IDisposable
         if (!_paused) audioClock.Start();
         var timeline = new AudioTimeline(audioClock, source.AudioSampleRate, source.AudioChannels);
         _timeline = timeline;
-        _playbackThread = new Thread(() => RunPlaybackLoop(source, audioClock, timeline, cts.Token))
-        {
-            IsBackground = true,
-            Name = "EveryStage.AudioPlayback",
-        };
-        _playbackThread.Start();
+        StartWorker(source, audioClock, timeline);
+    }
+
+    private void StartWorker(AudioDecodeSource source, AudioPlaybackClock audioClock, AudioTimeline timeline)
+    {
+        Interlocked.Increment(ref _playbackGeneration);
+        var worker = new PlaybackWorker("EveryStage.AudioPlayback", source, audioClock,
+            token => RunPlaybackLoop(source, audioClock, timeline, token));
+        _worker = worker;
+        try { worker.Start(); }
+        catch { _worker = null; throw; }
     }
 
     private void RunPlaybackLoop(AudioDecodeSource source, AudioPlaybackClock audioClock, AudioTimeline timeline, CancellationToken token)
@@ -466,7 +442,7 @@ public sealed class AudioContentController : IDisposable
         }
         catch (Exception ex)
         {
-            PlaybackFailed?.Invoke(ex);
+            if (!token.IsCancellationRequested) PlaybackFailed?.Invoke(ex);
         }
     }
 
@@ -483,6 +459,7 @@ public sealed class AudioContentController : IDisposable
         while (!token.IsCancellationRequested)
         {
             var decoded = source.ReadNextChunk();
+            if (token.IsCancellationRequested) return;
             if (SimulatedStall > TimeSpan.Zero && !stallSimulated && timeline.ContentTicks > TimeSpan.TicksPerSecond)
             {
                 stallSimulated = true;

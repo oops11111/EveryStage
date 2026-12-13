@@ -43,8 +43,7 @@ public sealed class VideoContentController : IDisposable
     private static readonly long AudioLeadTicks = TimeSpan.FromMilliseconds(250).Ticks;
 
     private readonly VideoSurface _surface;
-    private CancellationTokenSource? _playbackCts;
-    private Thread? _playbackThread;
+    private PlaybackWorker? _worker;
     private VideoDecodeSource? _source;
     private string? _sourcePath;
     private volatile bool _recoveryAttempted;
@@ -281,7 +280,12 @@ public sealed class VideoContentController : IDisposable
         if (position < TimeSpan.Zero) position = TimeSpan.Zero;
         if (_totalDuration is { } total && position > total) position = total;
 
-        if (!StopPlaybackThreadAndClock()) return false; // hung worker: never seek a source it still reads
+        if (_worker?.IsCurrent == true) return false;
+        if (!StopPlaybackThreadAndClock())
+        {
+            PlaybackFailed?.Invoke(new TimeoutException("视频解码线程未能及时停止，已取消跳转。"));
+            return false;
+        }
         if (!source.TrySeek(position))
         {
             // Couldn't move: resume where we were rather than leave playback dead.
@@ -309,18 +313,18 @@ public sealed class VideoContentController : IDisposable
         _performanceNote = null;
     }
 
-    /// <summary>False when the playback thread did not end in time (<see cref="BoundedJoin"/>): it was
-    /// abandoned together with its audio clock, which is then not disposed.</summary>
+    /// <summary>On timeout, detach the worker. It owns the clock and source until it exits.</summary>
     private bool StopPlaybackThreadAndClock()
     {
-        _playbackCts?.Cancel();
-        bool joined = BoundedJoin.Join(_playbackThread, "video playback thread");
-        _playbackThread = null;
-        if (joined) _playbackCts?.Dispose();
-        _playbackCts = null;
+        bool joined = _worker?.Stop() ?? true;
+        _worker = null;
 
-        if (joined) _audioClock?.Dispose();
+        // After a timed-out seek the thread field is cleared. Detach its source too:
+        // a subsequent Stop must not mistake a null thread for permission to dispose it.
+        if (!joined) _source = null;
+        var clock = _audioClock;
         _audioClock = null;
+        if (joined) clock?.Dispose();
         lock (_clockGate)
         {
             _wallClock.Reset();
@@ -356,15 +360,20 @@ public sealed class VideoContentController : IDisposable
         _fadeMultiplier = _fadeDuration.HasValue ? (float)ComputeFadeMultiplier(_clockBaseTicks) : 1f;
         ApplyVolume();
 
-        var cts = new CancellationTokenSource();
-        _playbackCts = cts;
         var audioClock = _audioClock;
-        _playbackThread = new Thread(() => RunPlaybackLoop(source, audioClock, firstStart, cts.Token))
+        try
         {
-            IsBackground = true,
-            Name = "EveryStage.VideoPlayback",
-        };
-        _playbackThread.Start();
+            _worker = new PlaybackWorker("EveryStage.VideoPlayback", source, audioClock,
+                token => RunPlaybackLoop(source, audioClock, firstStart, token));
+            _worker.Start();
+        }
+        catch
+        {
+            _worker = null;
+            _audioClock = null;
+            audioClock?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Prepare a replacement before disrupting silent video; retry only once per file.</summary>
@@ -400,10 +409,20 @@ public sealed class VideoContentController : IDisposable
             replacement = null;
             _clockBaseTicks = _seekTargetTicks = position.Ticks;
             _audioNote = null;
-            StartPlaybackThread(_source, firstStart: false, preparedClock: clock);
-            clock = null;
-            _waitingDefaultAudio = false;
-            if (joined) oldSource.Dispose();
+            try
+            {
+                if (joined) oldSource.Dispose();
+                var preparedClock = clock;
+                clock = null;
+                StartPlaybackThread(_source, firstStart: false, preparedClock: preparedClock);
+                _waitingDefaultAudio = false;
+            }
+            catch (Exception ex)
+            {
+                Stop();
+                PlaybackFailed?.Invoke(ex);
+                return false;
+            }
             return true;
         }
         catch (Exception) { return false; }
@@ -453,6 +472,7 @@ public sealed class VideoContentController : IDisposable
             while (!token.IsCancellationRequested && audioClock.BufferedDurationTicks < AudioLeadTicks)
             {
                 var chunk = source.ReadNextAudioChunk();
+                if (token.IsCancellationRequested) return;
                 if (chunk == null) { audioDone = true; break; }
                 var trimmed = PcmTrim.ToTarget(chunk.Value.Pcm, chunk.Value.TimestampTicks, _seekTargetTicks, source.AudioSampleRate, source.AudioChannels);
                 if (trimmed == null) continue; // entirely before the seek target
@@ -464,7 +484,7 @@ public sealed class VideoContentController : IDisposable
 
         void StartClock()
         {
-            if (clockStarted) return;
+            if (token.IsCancellationRequested || clockStarted) return;
             clockStarted = true;
             if (audioClock != null && !_audioLost)
             {
@@ -485,6 +505,7 @@ public sealed class VideoContentController : IDisposable
         {
             if (_audioLost || audioClock == null) return _audioLost;
             long position = audioClock.PositionTicks;
+            if (token.IsCancellationRequested) return true;
             if (!audioClock.IsFaulted) return false;
             lock (_clockGate)
             {
@@ -495,6 +516,7 @@ public sealed class VideoContentController : IDisposable
             }
             audioDone = true;
             source.DisableAudio();
+            if (token.IsCancellationRequested) return true;
             _waitingDefaultAudio = true;
             string reason = $"声音输出已断开（{audioClock.FaultReason}），继续无声播放";
             _audioNote = reason;
@@ -511,6 +533,7 @@ public sealed class VideoContentController : IDisposable
             while (!token.IsCancellationRequested && audioClock.BufferedDurationTicks < AudioLeadTicks)
             {
                 var chunk = source.ReadNextAudioChunk();
+                if (token.IsCancellationRequested) return;
                 if (chunk == null) { audioDone = true; return; }
                 if (_fadeDuration.HasValue)
                 {
@@ -537,12 +560,14 @@ public sealed class VideoContentController : IDisposable
                 return;
             }
 
+            if (token.IsCancellationRequested) return;
             var frame = source.ReadNextVideoFrame();
             if (frame == null) { videoDone = true; StartClock(); continue; }
             if (SimulatedDecodeDelay > TimeSpan.Zero) Thread.Sleep(SimulatedDecodeDelay);
 
             try
             {
+                if (token.IsCancellationRequested) return;
                 long frameTicks = frame.Value.TimestampTicks - _clockBaseTicks;
 
                 if (!clockStarted)
@@ -596,6 +621,7 @@ public sealed class VideoContentController : IDisposable
                     if (!token.IsCancellationRequested) FramesDropped++;
                     return;
                 }
+                if (token.IsCancellationRequested) return;
                 _videoBlacked = presentedDim <= 0f;
                 sinceLastPresent.Restart();
                 FramesPresented++;
