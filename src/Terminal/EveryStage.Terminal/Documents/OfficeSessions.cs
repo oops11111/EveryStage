@@ -296,11 +296,24 @@ public sealed class WriterSession : OfficeSession
         if (_window != IntPtr.Zero && NativeMethods.IsWindow(_window)) NativeMethods.BringToFront(_window);
     }
 
-    public Task SaveAsync() => Dispatcher.InvokeAsync(() => { Controller.Save(); return true; }, CallTimeout)
-        .ContinueWith(t => { if (t.IsFaulted) throw t.Exception!.InnerException!; LogEvent("saved"); }, TaskScheduler.Default);
+    public async Task SaveAsync()
+    {
+        await Dispatcher.InvokeAsync(() => { Controller.Save(); return true; }, CallTimeout).ConfigureAwait(false);
+        LogEvent("saved");
+    }
 
-    public Task SaveAsAsync(string path) => Dispatcher.InvokeAsync(() => { Controller.SaveAs(path); return true; }, CallTimeout)
-        .ContinueWith(t => { if (t.IsFaulted) throw t.Exception!.InnerException!; LogEvent("saved_as"); ReadOnly = false; ReadOnlyReason = null; RaiseChanged(); }, TaskScheduler.Default);
+    public async Task SaveAsAsync(string path)
+    {
+        bool readOnly = await Dispatcher.InvokeAsync(() =>
+        {
+            Controller.SaveAs(path);
+            return Controller.WriterIsReadOnly;
+        }, CallTimeout).ConfigureAwait(false);
+        LogEvent("saved_as");
+        ReadOnly = readOnly;
+        ReadOnlyReason = readOnly ? "文档以只读方式打开" : null;
+        RaiseChanged();
+    }
 
     /// <summary>Self-test hook: an edit made in the editor.</summary>
     internal Task InsertTextForTestAsync(string text) => Dispatcher.InvokeAsync(() => { Controller.InsertTextAtStart(text); return true; }, CallTimeout);

@@ -100,6 +100,13 @@ public sealed class PdfLayout
     public double MaxScroll { get; }
     /// <summary>Pixel offset of the view's top edge in scroll space, for <see cref="State"/>.</summary>
     public double ScrollOffset { get; }
+
+    // The last page may be shorter than the viewport. Its top will then never
+    // reach the top of the screen, even at the end of a continuous document.
+    public bool AtEnd => (State.DisplayMode == PdfDisplayMode.Continuous || State.PageIndex == PageCount - 1)
+        && ScrollOffset >= MaxScroll - 0.5;
+
+    public double CurrentPageSpan => RegionHeight(StateAt(ScrollOffset).PageIndex);
     public int PageCount => _pages.Length;
     public int FirstLaidOutPage => _first;
     public int LastLaidOutPage => _last;

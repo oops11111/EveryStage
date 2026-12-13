@@ -399,7 +399,7 @@ internal sealed class DocumentControlBar : Panel
 
     private void SaveAs()
     {
-        if (Status is not { } status) return;
+        if (Status is not { } status || Target is not { OfficeSession: WriterSession writer } target) return;
         using var dialog = new SaveFileDialog
         {
             Title = "另存为",
@@ -408,7 +408,10 @@ internal sealed class DocumentControlBar : Panel
             Filter = "Word 文档|*.docx|Word 97-2003 文档|*.doc|所有文件|*.*",
             OverwritePrompt = true,
         };
-        if (dialog.ShowDialog(FindForm()) == DialogResult.OK) RunAsync(Target!.SaveDocumentAsAsync(dialog.FileName));
+        // The modal loop may have switched files while the operator chose a name.
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK && ReferenceEquals(Target, target)
+            && ReferenceEquals(target.OfficeSession, writer) && ReferenceEquals(target.CurrentFile, status.File))
+            RunAsync(target.SaveDocumentAsAsync(dialog.FileName));
     }
 
     private void EditPresentation()

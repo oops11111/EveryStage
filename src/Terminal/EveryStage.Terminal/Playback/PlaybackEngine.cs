@@ -342,9 +342,12 @@ public sealed partial class PlaybackEngine : IDisposable
     public readonly record struct Snapshot(MediaFile File, Activity? Activity, int FileIndex, TimeSpan Position, bool Paused,
         PdfViewportState? PdfState = null, int? Slide = null, bool FromStart = true);
 
+    // A Program restore follows the audience, never the presenter's private selection.
+    // A Preview Take may deliberately start at the browsed slide.
     public Snapshot? CaptureSnapshot() =>
         _currentFile == null ? null : new Snapshot(_currentFile, _currentActivity, _currentFileIndex, Position, IsPaused,
-            _pdfView?.State, _officeSession is SlideShowSession show ? BrowsedSlide
+            _pdfView?.State, _officeSession is SlideShowSession show
+                ? (Channel == PlaybackChannel.Program ? show.Position.Slide : BrowsedSlide)
                 : _documentMode == DocumentPlaybackMode.StaticSlides && _pdfView != null ? _pdfView.CurrentPage : null);
 
     /// <summary>Starts <paramref name="snapshot"/>'s content on this channel at its position (Take).

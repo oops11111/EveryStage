@@ -169,7 +169,6 @@ internal sealed class OfficeApplicationController
     private dynamic? _showWindow;
     private bool _openedWithWindow;
     private string? _path;
-    private bool? _savedSpellingOption, _savedGrammarOption;
 
     public OfficeApplicationController(OfficeSuite suite, OfficeAppKind kind)
     {
@@ -311,19 +310,19 @@ internal sealed class OfficeApplicationController
         if (visible) PrepareWriterView();
     }
 
-    /// <summary>Output-friendly view: no formatting marks and no spelling/grammar squiggles. The
-    /// squiggle options are application settings, restored when the session closes.</summary>
+    // A different document may have focus in this Office instance. Never use
+    // Application.ActiveWindow as a fallback for capture, scrolling or zoom.
+    private dynamic WriterDocumentWindow()
+    {
+        if (_document == null) throw new InvalidOperationException("文档尚未打开。");
+        try { return _document.ActiveWindow ?? _document.Windows[1]; }
+        catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return _document.Windows[1]; }
+    }
+
     private void PrepareWriterView()
     {
-        try { _app!.ActiveWindow.View.ShowAll = false; } catch (Exception) { }
-        try
-        {
-            _savedSpellingOption = (bool)_app!.Options.CheckSpellingAsYouType;
-            _savedGrammarOption = (bool)_app.Options.CheckGrammarAsYouType;
-            _app.Options.CheckSpellingAsYouType = false;
-            _app.Options.CheckGrammarAsYouType = false;
-        }
-        catch (Exception) { _savedSpellingOption = _savedGrammarOption = null; }
+        // Proofing preferences belong to the user and are shared by all windows.
+        try { WriterDocumentWindow().View.ShowAll = false; } catch (Exception) { }
     }
 
     /// <summary>The editor's top-level window.</summary>
@@ -331,7 +330,7 @@ internal sealed class OfficeApplicationController
     {
         try
         {
-            var hwnd = new IntPtr(Convert.ToInt64(_app!.ActiveWindow.Hwnd));
+            var hwnd = new IntPtr(Convert.ToInt64(WriterDocumentWindow().Hwnd));
             // Word returns its top-level window, WPS its document pane: normalise to the top-level window.
             var root = NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOT);
             return root != IntPtr.Zero ? root : hwnd;
@@ -362,7 +361,7 @@ internal sealed class OfficeApplicationController
 
     public void SetWriterScrollPercent(double percent)
     {
-        try { _app!.ActiveWindow.VerticalPercentScrolled = (int)Math.Clamp(percent, 0, 100); } catch (Exception) { }
+        try { WriterDocumentWindow().VerticalPercentScrolled = (int)Math.Clamp(percent, 0, 100); } catch (Exception) { }
     }
 
     /// <summary>Self-test hook: types text at the start of the document (as an operator edit would).</summary>
@@ -371,7 +370,7 @@ internal sealed class OfficeApplicationController
     /// <summary>Editor zoom: the whole page (true) or the page width (false). wdPageFitFullPage = 1, wdPageFitBestFit = 2.</summary>
     public void SetWriterPageFit(bool wholePage)
     {
-        try { _app!.ActiveWindow.View.Zoom.PageFit = wholePage ? 1 : 2; }
+        try { WriterDocumentWindow().View.Zoom.PageFit = wholePage ? 1 : 2; }
         catch (Exception ex) { throw Fail(OfficeStage.Control, $"无法调整显示比例：{ex.Message}", ex); }
     }
 
@@ -379,7 +378,11 @@ internal sealed class OfficeApplicationController
     {
         if (_document == null) throw Fail(OfficeStage.Save, "没有打开的文档。");
         if (_kind == OfficeAppKind.Writer && WriterIsReadOnly) throw Fail(OfficeStage.Save, "文档以只读方式打开（文件只读或被其他程序占用），不能直接保存。请使用“另存为”。");
-        try { _document.Save(); }
+        try
+        {
+            _document.Save();
+            if (IsDirty) throw new InvalidOperationException("保存未完成，文档仍有未保存的修改。");
+        }
         catch (Exception ex) { throw Fail(OfficeStage.Save, $"保存失败：{ex.Message}", ex); }
     }
 
@@ -390,6 +393,10 @@ internal sealed class OfficeApplicationController
         {
             try { _document.SaveAs2(path); }
             catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { _document.SaveAs(path); }
+            string? actual = _document.FullName;
+            if (IsDirty || string.IsNullOrWhiteSpace(actual)
+                || !string.Equals(Path.GetFullPath(actual), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("未能确认文档已保存到所选位置。");
             _path = path;
         }
         catch (Exception ex) { throw Fail(OfficeStage.Save, $"另存为失败：{ex.Message}", ex); }
@@ -750,7 +757,6 @@ internal sealed class OfficeApplicationController
         // Do not turn a failed editor close into an implicit discard.
         if (_document != null) CloseDocument(saveChanges: false);
         if (_app == null) return;
-        RestoreWriterOptions();
         using var owned = FindStartedProcess();
         if (CanQuitApplication(owned != null, () => _kind == OfficeAppKind.Writer
             ? _app.Documents.Count : _app.Presentations.Count))
@@ -775,16 +781,5 @@ internal sealed class OfficeApplicationController
         catch (Exception) { } // Exited or inaccessible. Never substitute another process.
         process?.Dispose();
         return null;
-    }
-
-    private void RestoreWriterOptions()
-    {
-        if (_kind != OfficeAppKind.Writer || _app == null) return;
-        try
-        {
-            if (_savedSpellingOption is { } spelling) _app!.Options.CheckSpellingAsYouType = spelling;
-            if (_savedGrammarOption is { } grammar) _app!.Options.CheckGrammarAsYouType = grammar;
-        }
-        catch (Exception) { }
     }
 }

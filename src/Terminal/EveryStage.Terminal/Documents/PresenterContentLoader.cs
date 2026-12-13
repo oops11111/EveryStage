@@ -5,6 +5,21 @@ internal sealed class PresenterContentLoader
 {
     private int _version;
 
+    // The right column shows the selected page during private browsing, otherwise
+    // it shows the page after the one on air. Notes always belong to the selection.
+    internal static async Task<(Bitmap? Image, string Notes)> LoadColumnAsync(
+        int slide, int count, bool browsing, Func<int, int, Task<Bitmap?>> image,
+        Func<int, Task<string>> notes, Func<bool> current)
+    {
+        string text = "";
+        try { text = await notes(slide); } catch (Exception) { }
+        int page = browsing ? slide : slide + 1;
+        Bitmap? bitmap = null;
+        if (page <= count && current())
+            try { bitmap = await image(page, 960); } catch (Exception) { }
+        return (bitmap, text);
+    }
+
     internal readonly record struct Result(Bitmap? Next, Bitmap? Browse, string Notes, int Version)
     {
         internal void DisposeImages() { Next?.Dispose(); Browse?.Dispose(); }

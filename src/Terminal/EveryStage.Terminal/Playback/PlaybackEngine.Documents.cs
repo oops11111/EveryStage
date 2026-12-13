@@ -325,6 +325,7 @@ public sealed partial class PlaybackEngine
             view.Dispose();
             return;
         }
+        if (settings.SecondsPerPage is > 0) view.SetAutomaticEndPage(settings.EndPage);
         _pdfView = view;
         if (_documentMode == DocumentPlaybackMode.StaticSlides)
             view.PageTurning += (_, _) =>
@@ -340,6 +341,7 @@ public sealed partial class PlaybackEngine
         };
         view.PageRenderFailed += (page, ex) =>
         {
+            if (!ReferenceEquals(view, _pdfView)) return;
             DocLog.LogFailure("渲染页面", file.SourcePath, "PDFium", null, ex);
             _documentNotice = $"第 {page + 1} 页渲染失败";
             RaiseDocumentChanged();
@@ -1258,30 +1260,34 @@ public sealed partial class PlaybackEngine
     {
         StopDocumentAutoTimer();
         double seconds = settings.SecondsPerPage ?? 0;
-        if (seconds <= 0) return;
+        if (!double.IsFinite(seconds) || seconds <= 0) return;
         bool smooth = _pdfView?.State.DisplayMode == PdfDisplayMode.Continuous && _documentMode is DocumentPlaybackMode.Pdf or DocumentPlaybackMode.ReadOnlyPages;
-        var timer = new System.Windows.Forms.Timer { Interval = smooth ? 40 : Math.Max(200, (int)(seconds * 1000)) };
+        var timer = new System.Windows.Forms.Timer { Interval = smooth ? 40 : (int)Math.Clamp(seconds * 1000, 200, int.MaxValue) };
+        double displayedSeconds = 0;
         _documentAutoLastTick = DateTime.UtcNow;
         timer.Tick += (_, _) =>
         {
-            if (!ReferenceEquals(file, _currentFile) || _documentAutoPaused) return;
+            if (!ReferenceEquals(timer, _documentAutoTimer) || !ReferenceEquals(file, _currentFile) || _documentAutoPaused) return;
             if (smooth && _pdfView is { } view)
             {
                 var now = DateTime.UtcNow;
                 double elapsed = (now - _documentAutoLastTick).TotalSeconds;
                 _documentAutoLastTick = now;
-                if (view.AtEnd) { FinishDocument(file, settings); return; }
-                double pageHeight = Math.Max(50, (_output.ContentSurface.ClientSize.Width) * 1.3);
-                view.ScrollBy(pageHeight * elapsed / seconds, user: false);
+                elapsed = Math.Max(0, elapsed);
+                displayedSeconds += elapsed;
+                if (view.AtEnd)
+                {
+                    // Even a fully visible one-page document deserves its interval.
+                    if (displayedSeconds >= seconds) FinishDocument(file, settings);
+                    return;
+                }
+                view.ScrollByPages(elapsed / seconds);
                 return;
             }
             if (_pdfView is { } pages)
             {
-                if (!pages.NextPage(user: false))
-                {
-                    if (settings.Loop && _documentMode == DocumentPlaybackMode.StaticSlides) pages.GoToPage(1, user: false);
-                    else FinishDocument(file, settings);
-                }
+                bool loop = settings.Loop && _documentMode == DocumentPlaybackMode.StaticSlides;
+                if (!pages.AdvanceAutomaticPage(settings.StartPage, loop)) FinishDocument(file, settings);
                 return;
             }
             if (_officeSession is SlideShowSession show && show.Status == OfficeSessionStatus.Ready) _ = show.NextStepAsync();

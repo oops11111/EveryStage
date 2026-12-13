@@ -299,7 +299,8 @@ internal sealed class PresenterWindow : Form
     private void GoTo(int slide)
     {
         if (_program() is not { } program || _show() is not { } show) return;
-        ClearPreviewState();
+        if (!ReferenceEquals(show, _shown) || slide < 1 || slide > show.SlideCount) return;
+        ClearPreview();
         if (show.Position.Slide == slide && slide > 0)
         {
             _notify?.Invoke("这一页已在播出");
@@ -308,14 +309,10 @@ internal sealed class PresenterWindow : Form
         _ = program.SlideCommandAsync(s => s.GoToSlideAsync(slide), $"跳到第 {slide} 页", SlideMove.Jump);
     }
 
-    /// <summary>DEV-12: a thumbnail was single-clicked (or arrowed to) — preview that page in this
-    /// window's right column without moving the show. The engine's browse state follows
-    /// (<see cref="PlaybackEngine.BrowseSlide"/> is state-only: it never commands the show), so the
-    /// presenter's frozen position stays consistent. Previewing the page already on air is just the
-    /// live view: the preview clears.</summary>
+    /// <summary>A thumbnail selection belongs only to this presenter window.</summary>
     private void Preview(int slide)
     {
-        if (_show() is not { } show || _program() is not { } program) return;
+        if (_show() is not { } show || !ReferenceEquals(show, _shown) || slide < 1 || slide > show.SlideCount) return;
         if (show.Position.Slide == slide)
         {
             ClearPreview();
@@ -324,7 +321,8 @@ internal sealed class PresenterWindow : Form
         _previewSlide = slide;
         _previewVersion++;
         _goToAirButton.Enabled = true;
-        program.BrowseSlide(slide);
+        _notes.Text = "";
+        SetNext(null, $"预览 · 第 {slide} 页");
         _ = LoadPreviewAsync(show, slide, _previewVersion);
     }
 
@@ -346,12 +344,10 @@ internal sealed class PresenterWindow : Form
 
     private async Task LoadPreviewAsync(SlideShowSession show, int slide, int version)
     {
-        string notes = "";
-        Bitmap? next = null;
-        try { notes = await show.NotesAsync(slide); } catch (Exception) { }
-        if (slide < show.SlideCount)
-            try { next = await show.GetSlideImageAsync(slide + 1, 960); } catch (Exception) { }
-        if (IsDisposed || version != _previewVersion || _previewSlide != slide) { next?.Dispose(); return; }
+        bool Current() => !IsDisposed && version == _previewVersion && _previewSlide == slide && ReferenceEquals(_show(), show);
+        var (next, notes) = await PresenterContentLoader.LoadColumnAsync(slide, show.SlideCount, true,
+            show.GetSlideImageAsync, show.NotesAsync, Current);
+        if (!Current()) { next?.Dispose(); return; }
         _notes.Text = string.IsNullOrWhiteSpace(notes) ? "（这一页没有备注）" : notes.Trim().Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
         _notes.SelectionStart = 0;
         _notes.ScrollToCaret();
@@ -443,13 +439,10 @@ internal sealed class PresenterWindow : Form
 
     private async Task LoadAsync(SlideShowSession show, int slide, int version)
     {
-        string notes = "";
-        Bitmap? next = null;
-        try { notes = await show.NotesAsync(slide); } catch (Exception) { }
-        if (slide < show.SlideCount)
-            try { next = await show.GetSlideImageAsync(slide + 1, 960); } catch (Exception) { }
-        // DEV-12: while a preview is up, the live load must not clobber the previewed page.
-        if (IsDisposed || version != _version || _previewSlide != 0) { next?.Dispose(); return; }
+        bool Current() => !IsDisposed && version == _version && _previewSlide == 0 && ReferenceEquals(_show(), show);
+        var (next, notes) = await PresenterContentLoader.LoadColumnAsync(slide, show.SlideCount, false,
+            show.GetSlideImageAsync, show.NotesAsync, Current);
+        if (!Current()) { next?.Dispose(); return; }
         _notes.Text = string.IsNullOrWhiteSpace(notes) ? "（这一页没有备注）" : notes.Trim().Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
         _notes.SelectionStart = 0;
         _notes.ScrollToCaret();
@@ -462,7 +455,8 @@ internal sealed class PresenterWindow : Form
         _next.Image = image;
         old?.Dispose();
         _nextCaption.Text = caption;
-        _nextEmpty.Text = image != null ? "" : _shown == null && !_sample ? "" : _slide >= 1 && _shown != null && _slide >= _shown.SlideCount ? "已是最后一页" : "";
+        _nextEmpty.Text = image == null && _previewSlide == 0 && _slide >= 1
+            && _shown != null && _slide >= _shown.SlideCount ? "已是最后一页" : "";
         _nextEmpty.Visible = image == null && _nextEmpty.Text.Length > 0;
     }
 

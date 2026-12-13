@@ -27,6 +27,15 @@ public static class OfficeFailureTests
     {
         public bool Busy, SaveFails, SaveCancelled, Clean;
         public int Saves, Closes;
+        public bool ReadOnly => false;
+        public string FullName { get; private set; } = "original.docx";
+        public WriterWindow ActiveWindow { get; } = new();
+        public void SaveAs2(string path)
+        {
+            if (SaveCancelled) return;
+            FullName = path;
+            Clean = true;
+        }
         public bool Saved => Busy ? throw new COMException("busy") : Clean;
         public void Save()
         {
@@ -37,8 +46,21 @@ public static class OfficeFailureTests
         public void Close(int mode) => Closes++;
     }
 
+    public sealed class WriterWindow
+    {
+        public WriterWindow View => this;
+        public WriterWindow Zoom => this;
+        public bool ShowAll { get; set; } = true;
+        public int PageFit { get; set; }
+        public int VerticalPercentScrolled { get; set; }
+    }
+
     public sealed class ApplicationStub
     {
+        public WriterWindow ActiveWindow { get; } = new();
+        public ApplicationStub Options => this;
+        public bool CheckSpellingAsYouType { get; set; } = true;
+        public bool CheckGrammarAsYouType { get; set; } = true;
         public string Name => "Simulated Office";
         public int QuitCalls;
         public ApplicationStub Documents => this;
@@ -66,8 +88,53 @@ public static class OfficeFailureTests
         return session;
     }
 
+    private static void TestWriterIsolation()
+    {
+        var writer = new OfficeApplicationController(OfficeSuite.MicrosoftOffice, OfficeAppKind.Writer);
+        var doc = new Document { SaveCancelled = true };
+        var app = new ApplicationStub();
+        Set(writer, "_app", app);
+        Set(writer, "_document", doc);
+        typeof(OfficeApplicationController).GetMethod("PrepareWriterView", Instance)!.Invoke(writer, null);
+        writer.SetWriterScrollPercent(35);
+        writer.SetWriterPageFit(true);
+        Check(doc.ActiveWindow.VerticalPercentScrolled == 35 && doc.ActiveWindow.PageFit == 1
+            && app.ActiveWindow.VerticalPercentScrolled == 0 && app.ActiveWindow.PageFit == 0,
+            "Writer controls operated on an unrelated active window");
+        Check(app.CheckSpellingAsYouType && app.CheckGrammarAsYouType, "Writer changed global proofing options");
+
+        string path = Path.GetFullPath("copy.docx");
+        try { writer.Save(); throw new InvalidOperationException("Cancelled save reported success"); }
+        catch (OfficeOperationException) { }
+        doc.Clean = true;
+        try { writer.SaveAs(path); throw new InvalidOperationException("Wrong Save As target accepted"); }
+        catch (OfficeOperationException) { }
+        doc.SaveCancelled = false;
+        writer.SaveAs(path);
+        Check(doc.FullName == path, "Save As did not reach the target");
+        Console.WriteLine("PASS: Writer window isolation, proofing preferences and save confirmation");
+    }
+
+    private static async Task TestPresenterColumnsAsync()
+    {
+        int requested = 0;
+        Task<Bitmap?> Image(int slide, int width) { requested = slide; return Task.FromResult<Bitmap?>(null); }
+        Task<string> Notes(int slide) => Task.FromResult($"notes {slide}");
+        var live = await PresenterContentLoader.LoadColumnAsync(2, 8, false, Image, Notes, () => true);
+        Check(requested == 3 && live.Notes == "notes 2", "Live presenter lost next slide or current notes");
+        var browse = await PresenterContentLoader.LoadColumnAsync(8, 8, true, Image, Notes, () => true);
+        Check(requested == 8 && browse.Notes == "notes 8", "Private preview skipped the last slide");
+        requested = 0;
+        await PresenterContentLoader.LoadColumnAsync(8, 8, false, Image, Notes, () => true);
+        await PresenterContentLoader.LoadColumnAsync(4, 8, true, Image, Notes, () => false);
+        Check(requested == 0, "Out-of-range or obsolete presenter image requested");
+        Console.WriteLine("PASS: Presenter live, private, last and obsolete slide requests");
+    }
+
     public static async Task RunAsync()
     {
+        TestWriterIsolation();
+        await TestPresenterColumnsAsync();
         foreach (string scenario in new[] { "busy", "save-failed", "save-cancelled", "no-prompt", "prompt-error", "dismissed" })
         {
             var manager = Manager();
@@ -207,6 +274,11 @@ public static class OfficeFailureTests
             Set(program, "_currentFile", new MediaFile { SourcePath = path, Kind = MediaKind.Document,
                 OnCompletion = CompletionAction.BlackScreen });
             Set(program, "_officeSession", ended);
+            Set(ended, "<SlideCount>k__BackingField", 8);
+            Set(ended, "<Position>k__BackingField", new SlideShowPosition(2, 8, 0, 0, SlideShowScreen.Running));
+            Set(program, "_presenterBrowseSlide", 6);
+            Check(program.CaptureSnapshot()?.Slide == 2, "Program snapshot leaked a private slide selection");
+            Console.WriteLine("PASS: Program snapshot preserves the on-air slide");
             Set(program, "<IsPassthroughHandoff>k__BackingField", true);
             Set(program, "<State>k__BackingField", PlaybackChannelState.Playing);
             int handoffs = 0;

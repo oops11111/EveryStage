@@ -215,6 +215,17 @@ public sealed class PdfDocumentView : IContentPainter, IDisposable
     private Control? _host;
     private PdfViewportState _state;
     private PdfLayout? _layout;
+    private IReadOnlyList<SizeF>? _automaticPages;
+
+    // Restrict the scroll extent before the first paint, including the case where
+    // the last requested page and part of the next would otherwise fit together.
+    internal void SetAutomaticEndPage(int? endPage)
+    {
+        if (endPage is not > 0 || endPage >= PageCount) return;
+        _automaticPages = _service.PageSizes.Take(endPage.Value).ToArray();
+        _state = _state.Normalize(endPage.Value);
+        _layout = null;
+    }
     private bool _scrollingFast;
     private bool _draggingThumb;
     private double _dragStartScroll;
@@ -274,7 +285,7 @@ public sealed class PdfDocumentView : IContentPainter, IDisposable
         if (_disposed) return null;
         var size = ViewSize;
         if (_layout == null || _layout.Viewport != size || _layout.State != _state)
-            _layout = new PdfLayout(_service.PageSizes, size, _state);
+            _layout = new PdfLayout(_automaticPages ?? _service.PageSizes, size, _state);
         return _layout;
     }
 
@@ -351,11 +362,27 @@ public sealed class PdfDocumentView : IContentPainter, IDisposable
         SetState(_state with { DisplayMode = mode, PageIndex = Math.Max(0, CurrentPage - 1), PageOffset = 0 }, user);
 
     /// <summary>True when the bottom of the last page (or of the single page) is in view.</summary>
-    public bool AtEnd => Layout() is { } l && _state.PageIndex >= PageCount - 1 && l.ScrollOffset >= l.MaxScroll - 0.5;
+    public bool AtEnd => Layout()?.AtEnd == true;
+
+    internal void ScrollByPages(double pages)
+    {
+        if (Layout() is { } layout && pages > 0) ScrollBy(layout.CurrentPageSpan * pages, user: false);
+    }
+
+    internal bool AdvanceAutomaticPage(int startPage, bool loop)
+    {
+        int last = _automaticPages?.Count ?? PageCount;
+        if (_state.PageIndex + 1 < last) return NextPage(user: false);
+        if (!loop) return false;
+        GoToPage(Math.Clamp(startPage, 1, last), user: false);
+        return true;
+    }
 
     private void SetState(PdfViewportState state, bool user)
     {
         state = state.Normalize(PageCount);
+        // An explicit manual jump can leave an automatic range.
+        if (_automaticPages is { } pages && state.PageIndex >= pages.Count) _automaticPages = null;
         if (state == _state) return;
         if (state.PageIndex != _state.PageIndex && state.DisplayMode == PdfDisplayMode.SinglePage && _state.DisplayMode == PdfDisplayMode.SinglePage)
             PageTurning?.Invoke(_state.PageIndex, state.PageIndex);

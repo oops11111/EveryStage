@@ -22,6 +22,38 @@ using StageActivity = EveryStage.Terminal.Data.Activity;
 /// </summary>
 internal static class DocumentTests
 {
+    public static async Task TestAutomaticRangesAsync()
+    {
+        Size viewport = new(1280, 720);
+        SizeF[] sizes = [new(800, 1200), new(800, 160)];
+        foreach (var mode in new[] { PdfDisplayMode.Continuous, PdfDisplayMode.SinglePage })
+        {
+            var layout = new PdfLayout(sizes, viewport, new PdfViewportState(0, 0, mode));
+            var bottom = layout.StateAt(layout.MaxScroll);
+            Require(bottom.PageIndex == 0 && new PdfLayout(sizes, viewport, bottom).AtEnd == (mode == PdfDisplayMode.Continuous),
+                "A short final page should finish only the continuous layout at the first page's bottom");
+        }
+
+        string root = Directory.CreateTempSubdirectory("EveryStage-DocBounds-").FullName;
+        try
+        {
+            string path = Path.Combine(root, "range.pdf");
+            WriteColoredPdf(path, 5);
+            using var view = await PdfDocumentView.OpenAsync(path, false,
+                new PdfViewportState(1, 0, PdfDisplayMode.SinglePage, PdfZoomMode.FitPage));
+            view.SetAutomaticEndPage(3);
+            Require(view.AdvanceAutomaticPage(2, false) && view.CurrentPage == 3, "Skipped the inclusive end page");
+            Require(!view.AdvanceAutomaticPage(2, false) && view.CurrentPage == 3, "Advanced past the end page");
+            Require(view.AdvanceAutomaticPage(2, true) && view.CurrentPage == 2, "Loop ignored the start page");
+            using var continuous = await PdfDocumentView.OpenAsync(path, false, PdfViewportState.Start);
+            continuous.SetAutomaticEndPage(2);
+            continuous.ScrollByPages(10);
+            Require(continuous.AtEnd && continuous.CurrentPage == 2, "Continuous scroll ignored the configured limit");
+        }
+        finally { Directory.Delete(root, true); }
+        Console.WriteLine("PASS: PDF short last page, inclusive playback bounds and loop restart");
+    }
+
     public static void RunOperatorSmoke(string directory)
     {
         Exception? failure = null;
