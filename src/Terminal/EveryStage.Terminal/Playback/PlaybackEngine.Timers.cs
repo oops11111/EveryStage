@@ -61,7 +61,7 @@ public sealed partial class PlaybackEngine
             timer.Stop();
             if (!ReferenceEquals(file, _currentFile)) return; // moved on already - nothing to advance past.
             if (EffectivePlayMode(file) != PlayMode.SequentialAuto) return;
-            if (!TryAdvance(1, PlaybackTrigger.ActivityAuto)) TryAdvanceToNextActivity();
+            TryAdvance(1, PlaybackTrigger.ActivityAuto);
         };
         _stayDurationTimer = timer;
         _stayDurationArmedAt = DateTime.UtcNow;

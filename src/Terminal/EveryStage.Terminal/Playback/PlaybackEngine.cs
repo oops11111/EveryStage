@@ -364,11 +364,16 @@ public sealed partial class PlaybackEngine : IDisposable
         bool accepted;
         try
         {
-            if (snapshot.Activity != null && snapshot.FileIndex >= 0 && snapshot.FileIndex < snapshot.Activity.Files.Count
-                && ReferenceEquals(snapshot.Activity.Files[snapshot.FileIndex], snapshot.File))
-                accepted = RequestPlay(snapshot.Activity, snapshot.FileIndex, trigger);
-            else
-                accepted = RequestPlay(snapshot.File, trigger);
+            // A device can own Program while the operator reorders the activity.
+            // Prefer the saved slot when it still matches, otherwise locate the same item.
+            var activity = snapshot.Activity;
+            int index = snapshot.FileIndex;
+            if (activity != null && (index < 0 || index >= activity.Files.Count
+                || !ReferenceEquals(activity.Files[index], snapshot.File)))
+                index = activity.Files.IndexOf(snapshot.File);
+            accepted = activity != null && index >= 0
+                ? RequestPlay(activity, index, trigger)
+                : RequestPlay(snapshot.File, trigger);
         }
         finally
         {
@@ -661,8 +666,26 @@ public sealed partial class PlaybackEngine : IDisposable
     /// assigns <see cref="_currentFile"/> and starts the asynchronous load, so a true return
     /// says "accepted", never "playing": a load can still fail, and that surfaces through
     /// <see cref="StateChanged"/> (Failed) and <see cref="PlaybackAbnormallyInterrupted"/>.</summary>
-    private bool PlayFile(MediaFile file, PlaybackTrigger trigger)
+    private bool PlayFile(MediaFile file, PlaybackTrigger trigger) =>
+        PlayQueueItem(file, trigger, _currentActivity, _currentFileIndex);
+
+    private bool PlayQueueItem(MediaFile file, PlaybackTrigger trigger, Activity? activity, int fileIndex)
     {
+        // Only the Program channel is gated: the cast switch controls what reaches the extended display,
+        // never whether the operator can preview ("投屏开关只控制 Program 输出").
+        if (Channel == PlaybackChannel.Program
+            && !(trigger == PlaybackTrigger.DeviceRestore
+                ? _stateMachine!.RestoreLocalFilePlayback()
+                : _stateMachine!.RequestLocalFilePlayback()))
+        {
+            PlaybackDeclinedByCastSwitch?.Invoke(file);
+            return false;
+        }
+
+        // A declined request must leave the current queue, timers and decoder intact.
+        if (activity == null && _currentActivity != null) CancelActivityPrewarm();
+        _currentActivity = activity;
+        _currentFileIndex = fileIndex;
         ++_contentLoadVersion;
         _waitingAudioOutput = null;
         // A prefetched source (P-22) is only worth keeping when this play IS the item it was
@@ -681,17 +704,6 @@ public sealed partial class PlaybackEngine : IDisposable
         // no-op when nothing was playing (AudioContentController.Stop() guards every field with ?.).
         _audioController?.Stop();
         StopWaveformTimer();
-
-        // Only the Program channel is gated: the cast switch controls what reaches the extended display,
-        // never whether the operator can preview ("投屏开关只控制 Program 输出").
-        if (Channel == PlaybackChannel.Program
-            && !(trigger == PlaybackTrigger.DeviceRestore
-                ? _stateMachine!.RestoreLocalFilePlayback()
-                : _stateMachine!.RequestLocalFilePlayback()))
-        {
-            PlaybackDeclinedByCastSwitch?.Invoke(file);
-            return false;
-        }
 
         // Do not start Office for a declined Take. A device interrupt or disconnect
         // cancels the sweep, so returning to the same activity must start a new one.

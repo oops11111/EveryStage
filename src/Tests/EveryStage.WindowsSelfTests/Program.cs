@@ -22,6 +22,7 @@ while (!tests.IsCompleted) context.RunOne();
 tests.GetAwaiter().GetResult();
 Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") switch
 {
+    "activity" => "Activity tests passed; no media output started.",
     "cast-replies" => "Cast reply tests passed; no network or output used.",
     "operator" => "Operator UI self-tests passed; remaining suites not run.",
     "passthrough" => "Passthrough coordination tests passed; no Office or media output started.",
@@ -37,12 +38,18 @@ static async Task RunTests()
         await PlaybackWorkerTests.RunAsync();
         return;
     }
+    if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "activity")
+    {
+        ActivityPlaybackTests.Run();
+        return;
+    }
     await TestCastStartReplies();
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "cast-replies") return;
     await PassthroughTests.RunAsync();
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "passthrough") return;
     TestBoundedQueue();
     TestAspectRatioSizing();
+    ActivityPlaybackTests.Run();
     TestAudioOutputSelection();
     TestBoundedJoin();
     await PlaybackWorkerTests.RunAsync();

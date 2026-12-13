@@ -259,6 +259,7 @@ public sealed partial class PlaybackEngine
     {
         if (!ReferenceEquals(file, _currentFile)) return; // stale callback from a file we've since left.
 
+        int completedVersion = _contentLoadVersion;
         _playbackLogger.LogPlaybackEnded(file.Id, file.OnCompletion.ToString());
         if (file.Kind == MediaKind.Video && _videoController != null)
             _playbackLogger.LogVideoFrames(file.Id, Channel.ToString(), "completed", _videoController.FramesPresented, _videoController.FramesDropped);
@@ -282,8 +283,8 @@ public sealed partial class PlaybackEngine
                 // TryAdvanceToNextActivity only when TryAdvance itself found nothing further left in
                 // THIS activity — see that method's own doc comment for why it's only ever reached
                 // from here (never from NextManual/PreviousManual's ManualSkip trigger).
-                if (EffectivePlayMode(file) == PlayMode.SequentialAuto && !TryAdvance(1, PlaybackTrigger.ActivityAuto))
-                    TryAdvanceToNextActivity(); // no-op (holds) if nothing further anywhere — see that method's own doc comment.
+                if (EffectivePlayMode(file) == PlayMode.SequentialAuto)
+                    TryAdvance(1, PlaybackTrigger.ActivityAuto);
                 break;
             case CompletionAction.Loop:
                 PlayFile(file, PlaybackTrigger.ActivityAuto);
@@ -311,7 +312,9 @@ public sealed partial class PlaybackEngine
 
         // Nothing further started (no next item / hold): the file is finished and held on screen.
         // Surface that as Paused + IsCompleted so the transport shows ▶, and ▶ replays it.
-        if (ReferenceEquals(file, _currentFile) && State != PlaybackChannelState.Loading)
+        // A loop can fail or finish opening the same file synchronously.
+        if (completedVersion == _contentLoadVersion && ReferenceEquals(file, _currentFile)
+            && State != PlaybackChannelState.Loading)
         {
             IsCompleted = true;
             IsPaused = true;

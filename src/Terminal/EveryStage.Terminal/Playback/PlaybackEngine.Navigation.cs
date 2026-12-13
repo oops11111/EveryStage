@@ -29,9 +29,7 @@ public sealed partial class PlaybackEngine
             StartOrUpdateBackgroundAudio(file);
             return false;
         }
-        _currentActivity = activity;
-        _currentFileIndex = fileIndex;
-        return PlayFile(file, trigger);
+        return PlayQueueItem(file, trigger, activity, fileIndex);
     }
 
     /// <summary>"点文件" with no activity context (e.g. directly from a future 文件 panel). With no
@@ -48,10 +46,7 @@ public sealed partial class PlaybackEngine
             StartOrUpdateBackgroundAudio(file);
             return false;
         }
-        if (_currentActivity != null) CancelActivityPrewarm();
-        _currentActivity = null;
-        _currentFileIndex = -1;
-        return PlayFile(file, trigger);
+        return PlayQueueItem(file, trigger, null, -1);
     }
 
     /// <summary>Floating-preview-window "下一项" (PLANNING.md §8.3) — except when the current file
@@ -112,11 +107,9 @@ public sealed partial class PlaybackEngine
         int from = PlaybackQueueNavigator.ResolveScanOrigin(_currentActivity, _currentFile, _currentFileIndex, delta);
         int next = PlaybackQueueNavigator.FindNextPlayable(
             _currentActivity, from, delta, StartOrUpdateBackgroundAudio);
-        if (next < 0) return false;
-
-        _currentFileIndex = next;
-        PlayFile(_currentActivity.Files[next], trigger);
-        return true;
+        // A declined request must not be treated as the end of the activity.
+        if (next < 0) return trigger == PlaybackTrigger.ActivityAuto && TryAdvanceToNextActivity();
+        return PlayQueueItem(_currentActivity.Files[next], trigger, _currentActivity, next);
     }
 
     /// <summary>What happens after <see cref="TryAdvance"/> reaches the end of the current activity's
@@ -128,7 +121,7 @@ public sealed partial class PlaybackEngine
     /// non-unique field like name" approach <c>ActivitiesPanel.TryHighlightPlayingFile</c> already
     /// uses for <see cref="MediaFile"/>), landing on its first playable (non-background-audio) file.
     ///
-    /// Only called from <see cref="HandleCompletion"/>'s <see cref="PlaybackTrigger.ActivityAuto"/>
+    /// Used by completion and failure recovery on the <see cref="PlaybackTrigger.ActivityAuto"/>
     /// path — <see cref="NextManual"/>/<see cref="PreviousManual"/> (the floating preview window's
     /// 上一项/下一项 buttons, <see cref="PlaybackTrigger.ManualSkip"/>) deliberately do NOT call this:
     /// confirmed with the user that manual skip should stay scoped to the current activity exactly as
@@ -169,10 +162,7 @@ public sealed partial class PlaybackEngine
                     continue;
                 }
 
-                _currentActivity = activity;
-                _currentFileIndex = activity.Files.IndexOf(candidate);
-                PlayFile(candidate, PlaybackTrigger.ActivityAuto);
-                return true;
+                return PlayQueueItem(candidate, PlaybackTrigger.ActivityAuto, activity, activity.Files.IndexOf(candidate));
             }
         }
         return false;
