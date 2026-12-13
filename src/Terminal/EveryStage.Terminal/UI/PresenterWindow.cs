@@ -467,8 +467,11 @@ internal sealed class PresenterWindow : Form
         _sample = true;
         _current.Visible = false;
         _currentStill.Visible = true;
-        _currentStill.Image = SampleSlide(1600, "第 6 页 · 年度回顾", Color.FromArgb(40, 70, 110));
-        _next.Image = SampleSlide(960, "第 7 页 · 明年计划", Color.FromArgb(70, 50, 100));
+        static Bitmap Page(int width, int number) => SampleSlide(width,
+            number switch { 6 => "第 6 页 · 年度回顾", 7 => "第 7 页 · 明年计划", _ => $"第 {number} 页" },
+            number % 3 == 1 ? Color.FromArgb(70, 50, 100) : Color.FromArgb(40, 70, 110));
+        _currentStill.Image = Page(1600, 6);
+        _next.Image = Page(960, 7);
         _nextCaption.Text = "下一页 · 第 7 页";
         _nextEmpty.Visible = false;
         _currentCaption.Text = "●  大屏正在显示";
@@ -476,7 +479,7 @@ internal sealed class PresenterWindow : Form
         _currentFrame.BackColor = Live;
         _strip.Reset(18, null);
         for (int i = 1; i <= 18; i++)
-            _strip.SetImage(i, SampleSlide(320, $"第 {i} 页", i % 3 == 0 ? Color.FromArgb(70, 50, 100) : Color.FromArgb(40, 70, 110)));
+            _strip.SetImage(i, Page(320, i));
         _strip.Current = 6;
         _page.Text = "第 6 / 18 页";
         _step.Text = "动画 1 / 3";

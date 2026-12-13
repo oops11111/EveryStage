@@ -15,9 +15,9 @@ internal sealed class SlideTransitionPicker : Control
     private static readonly string[] EffectNames = { "渐隐渐显", "翻页效果", "雨点浸润" };
     private static readonly string[] EffectDescriptions =
     {
-        "上一页沿所选方向渐渐淡去，下一页同时浮现",
-        "上一页像纸张一样被掀开，露出下面的下一页",
-        "下一页像雨点一样一滴滴晕开，沿方向铺满画面",
+        "上一页淡出，下一页浮现",
+        "掀起纸页，露出下一页",
+        "雨点晕开，铺满画面",
     };
     private static readonly string[] DirectionNames = { "从上到下", "从下到上", "从左到右", "从右到左" };
 
@@ -123,8 +123,12 @@ internal sealed class SlideTransitionPicker : Control
         _effectsLabel = new Rectangle(0, y, leftWidth, S(20));
         y += S(26);
         bool compact = leftWidth < S(350);
-        int gap = S(compact ? 6 : 12), cardWidth = (leftWidth - 2 * gap) / 3, thumbHeight = cardWidth * 9 / 16;
-        int cardHeight = thumbHeight + S(compact ? 86 : 66);
+        int gap = S(compact ? 6 : 12), cardWidth = (leftWidth - 2 * gap) / 3;
+        int inset = CardInset(cardWidth), textWidth = cardWidth - 2 * inset;
+        using var descriptionFont = new Font(ModernUi.UiFont, 8.5F);
+        int descriptionHeight = EffectDescriptions.Max(text =>
+            TextRenderer.MeasureText(text, descriptionFont, new Size(textWidth, 0), TextFormatFlags.WordBreak).Height);
+        int cardHeight = inset + textWidth * 9 / 16 + S(6) + S(22) + descriptionHeight + S(10);
         _cards = Enumerable.Range(0, 3).Select(i => new Rectangle(i * (cardWidth + gap), y, cardWidth, cardHeight)).ToArray();
         y += cardHeight + S(18);
         _directionsLabel = new Rectangle(0, y, leftWidth, S(20));
@@ -206,6 +210,8 @@ internal sealed class SlideTransitionPicker : Control
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
+    private int CardInset(int width) => S(width < S(110) ? 5 : 10);
+
     protected override void OnPaint(PaintEventArgs e)
     {
         // The track bar paints its own background; keep it on the section's surface colour per theme.
@@ -231,7 +237,7 @@ internal sealed class SlideTransitionPicker : Control
                 using var pen = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2f : 1f);
                 g.DrawPath(pen, path);
             }
-            int inset = S(card.Width < S(110) ? 5 : 10);
+            int inset = CardInset(card.Width);
             int imageWidth = card.Width - inset * 2;
             var thumb = new Rectangle(card.X + inset, card.Y + inset, imageWidth, imageWidth * 9 / 16);
             DrawStill(g, thumb, (SlideTransitionEffect)i, 0.5f);

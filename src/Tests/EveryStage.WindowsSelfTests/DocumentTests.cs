@@ -1566,25 +1566,30 @@ internal static class DocumentTests
         presenter.Show();
         Pump(150);
         presenter.ShowSampleForScreenshot();
+        var capturedSizes = new List<string>();
         foreach (var size in new[] { new Size(1280, 760), new Size(960, 600) })
         {
             presenter.Size = size;
             presenter.PerformLayout();
             Pump(150);
             var client = presenter.ClientRectangle;
+            string actual = $"{presenter.Width}x{presenter.Height}";
+            capturedSizes.Add(actual);
+            if (presenter.Size != size)
+                Console.WriteLine($"INFO: Presenter requested {size.Width}x{size.Height}, captured {actual} (desktop limit)");
             var visible = presenter.Controls.Cast<Control>().Where(c => c.Visible).ToList();
             foreach (var control in visible)
                 if (!client.Contains(control.Bounds))
-                    throw new InvalidOperationException($"Presenter view at {size.Width}x{size.Height}: {control.GetType().Name} \"{control.Text}\" {control.Bounds} leaves the window {client}.");
+                    throw new InvalidOperationException($"Presenter view at {actual}: {control.GetType().Name} \"{control.Text}\" {control.Bounds} leaves the window {client}.");
             for (int i = 0; i < visible.Count; i++)
                 for (int j = i + 1; j < visible.Count; j++)
                     if (visible[i].Bounds.IntersectsWith(visible[j].Bounds))
-                        throw new InvalidOperationException($"Presenter view at {size.Width}x{size.Height}: \"{visible[i].Text}\" {visible[i].Bounds} overlaps \"{visible[j].Text}\" {visible[j].Bounds}.");
+                        throw new InvalidOperationException($"Presenter view at {actual}: \"{visible[i].Text}\" {visible[i].Bounds} overlaps \"{visible[j].Text}\" {visible[j].Bounds}.");
             using var shot = new Bitmap(presenter.Width, presenter.Height);
             presenter.DrawToBitmap(shot, new Rectangle(Point.Empty, presenter.Size));
-            shot.Save(Path.Combine(output, $"presenter-view-{size.Width}x{size.Height}.png"), ImageFormat.Png);
+            shot.Save(Path.Combine(output, $"presenter-view-{actual}.png"), ImageFormat.Png);
         }
-        Console.WriteLine("PASS: 演讲者视图 lays out without overlaps at 1280x760 and 960x600 (screenshots saved)");
+        Console.WriteLine($"PASS: 演讲者视图 lays out without overlaps at {string.Join(" and ", capturedSizes)} (screenshots saved)");
     }
 
     private static void CaptureMainWindow(MainWindow window, string dir)
