@@ -160,12 +160,11 @@ internal sealed class OfficeApplicationController
 {
     private readonly OfficeSuite _suite;
     private readonly OfficeAppKind _kind;
-    private HashSet<int> _preexistingPids = new();
-    // Processes that appeared while this controller created its application: the ones it may terminate.
-    // Null until creation returns (a hung creation falls back to "anything newer than _preexistingPids").
-    // Diffing against _preexistingPids alone at cleanup time also matched processes started later by
-    // another EveryStage session or by the operator (their own Word window), and killed them.
-    private volatile HashSet<int>? _startedPids;
+    // No forced cleanup until COM identifies its own newly created application window.
+    // A failed/password-protected open may never call Start, and another session can start
+    // the same suite concurrently. A process-name diff alone cannot establish ownership.
+    private sealed record StartedProcess(int Id, DateTime StartedUtc);
+    private volatile StartedProcess? _startedProcess;
     private dynamic? _app;
     private dynamic? _document;
     private dynamic? _showWindow;
@@ -225,7 +224,8 @@ internal sealed class OfficeApplicationController
 
     public void Start()
     {
-        _preexistingPids = SuiteProcesses().Select(p => p.Id).ToHashSet();
+        _startedProcess = null;
+        var preexisting = SuiteProcesses().Select(p => p.Id).ToHashSet();
         try
         {
             var type = Type.GetTypeFromProgID(ProgId, throwOnError: false)
@@ -236,7 +236,19 @@ internal sealed class OfficeApplicationController
         {
             throw Fail(OfficeStage.StartApplication, $"无法启动 {SuiteName}：{ex.Message}", ex);
         }
-        _startedPids = SuiteProcesses().Select(p => p.Id).Where(id => !_preexistingPids.Contains(id)).ToHashSet();
+        try
+        {
+            var hwnd = new IntPtr(Convert.ToInt64((object)_app.HWND));
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != 0 && !preexisting.Contains((int)pid))
+            {
+                using var process = Process.GetProcessById((int)pid);
+                if (ProcessNames.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase)
+                    && !process.ProcessName.Equals("wpsoffice", StringComparison.OrdinalIgnoreCase))
+                    _startedProcess = new StartedProcess(process.Id, process.StartTime.ToUniversalTime());
+            }
+        }
+        catch (Exception) { } // No usable HWND or process identity: normal COM close only.
         try { Version = $"{_app!.Name} {_app.Version} ({TryGet(() => (object)_app.Build)})"; }
         catch (Exception) { Version = null; }
     }
@@ -458,7 +470,7 @@ internal sealed class OfficeApplicationController
     /// audience sees the application itself. The presenter-view window the suite created for the
     /// show is then brought to the front on the operator's screen, so it is actually displayed
     /// instead of sitting behind the Terminal: paging is driven from it. Returns the show window.</summary>
-    public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool directToScreen = false)
+    public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool directToScreen = false, bool onProgramDisplay = true)
     {
         var before = ProcessWindows();
         var operatorWindow = NativeMethods.GetForegroundWindow();
@@ -496,52 +508,54 @@ internal sealed class OfficeApplicationController
             if (show == IntPtr.Zero) Thread.Sleep(100);
         }
         if (show == IntPtr.Zero) throw Fail(OfficeStage.GetWindow, "放映已启动，但找不到放映窗口。");
-        if (directToScreen) PlaceShowWindowDirect(show, bounds);
+        if (directToScreen && onProgramDisplay) PlaceShowWindowDirect(show, bounds);
         else PlaceShowWindow(show, bounds);
         // The show grabbed the foreground: hand it back to the operator (EveryStage).
         if (operatorWindow != IntPtr.Zero) NativeMethods.SetForegroundWindow(operatorWindow);
-        if (directToScreen) BringPresenterViewToFront(before, show, bounds);
+        NativeMethods.GetWindowThreadProcessId(show, out _showProcess);
+        _presenterWindow = directToScreen ? WaitForPresenterView(before, show) : IntPtr.Zero;
+        if (directToScreen && onProgramDisplay) ActivatePresenterView(bounds);
         return show;
     }
 
-    /// <summary>Passthrough only: brings the suite's presenter-view window to the front on the
-    /// operator's screen. The window exists — the suite creates it next to the show window when
-    /// presenter view is on — but nothing ever shows it: the foreground is handed back to the
-    /// Terminal above, and the presenter view stays behind it, so the operator sees no presenter
-    /// view at all. The candidate is a visible top-level window of a suite process that appeared
-    /// with the show (not in <paramref name="before"/>), is not the show window itself, and does
-    /// not cover the extended display. The largest such window wins; when the suite created no
-    /// presenter view (its ShowPresenterView may be unsupported) there is nothing to bring
-    /// forward and the show itself is unaffected. Polls briefly because the presenter view may
-    /// be created just after the show window.</summary>
-    private void BringPresenterViewToFront(HashSet<IntPtr> before, IntPtr show, Rectangle showBounds)
+    private IntPtr _presenterWindow;
+    private uint _showProcess;
+
+    // During preheat the show is parked on the operator display. Defer foreground
+    // activation (and the actual audience-display exclusion) until Program owns it.
+    internal void ActivatePresenterView(Rectangle programBounds)
+    {
+        var presenter = _presenterWindow;
+        if (presenter == IntPtr.Zero || !NativeMethods.IsWindow(presenter)) return;
+        NativeMethods.GetWindowThreadProcessId(presenter, out uint pid);
+        if (pid == _showProcess && NativeMethods.WindowRect(presenter) != programBounds)
+            NativeMethods.BringToFront(presenter);
+    }
+
+    private IntPtr WaitForPresenterView(HashSet<IntPtr> before, IntPtr show)
     {
         var deadline = Stopwatch.StartNew();
         while (deadline.ElapsedMilliseconds < 1000)
         {
-            var presenter = FindPresenterViewWindow(before, show, showBounds);
-            if (presenter != IntPtr.Zero)
-            {
-                NativeMethods.BringToFront(presenter);
-                return;
-            }
+            var presenter = FindPresenterViewWindow(before, show);
+            if (presenter != IntPtr.Zero) return presenter;
             Thread.Sleep(100);
         }
+        return IntPtr.Zero;
     }
 
-    private IntPtr FindPresenterViewWindow(HashSet<IntPtr> before, IntPtr show, Rectangle showBounds)
+    private IntPtr FindPresenterViewWindow(HashSet<IntPtr> before, IntPtr show)
     {
         IntPtr best = IntPtr.Zero;
         long bestArea = 0;
-        foreach (var process in SuiteProcesses())
-            foreach (var hwnd in NativeMethods.TopLevelWindowsOf(process.Id))
-            {
-                if (hwnd == show || before.Contains(hwnd)) continue;
-                var rect = NativeMethods.WindowRect(hwnd);
-                if (rect.IsEmpty || rect == showBounds) continue;
-                long area = (long)rect.Width * rect.Height;
-                if (area > bestArea) { best = hwnd; bestArea = area; }
-            }
+        foreach (var hwnd in NativeMethods.TopLevelWindowsOf((int)_showProcess))
+        {
+            if (hwnd == show || before.Contains(hwnd)) continue;
+            var rect = NativeMethods.WindowRect(hwnd);
+            if (rect.IsEmpty) continue;
+            long area = (long)rect.Width * rect.Height;
+            if (area > bestArea) { best = hwnd; bestArea = area; }
+        }
         return best;
     }
 
@@ -582,8 +596,12 @@ internal sealed class OfficeApplicationController
     /// every other window there, without taking the keyboard focus (the operator drives the show
     /// from the presenter view). Never sent to the bottom: a passthrough show that sinks behind
     /// the Terminal's own output window is invisible to the audience.</summary>
-    public static void PlaceShowWindowDirect(IntPtr show, Rectangle bounds) =>
-        NativeMethods.SetWindowPos(show, NativeMethods.HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height, NativeMethods.SWP_NOACTIVATE);
+    public static void PlaceShowWindowDirect(IntPtr show, Rectangle bounds)
+    {
+        if (!NativeMethods.SetWindowPos(show, NativeMethods.HWND_TOPMOST, bounds.X, bounds.Y,
+            bounds.Width, bounds.Height, NativeMethods.SWP_NOACTIVATE))
+            throw new InvalidOperationException("无法将放映窗口置于扩展屏。");
+    }
 
     private HashSet<IntPtr> ProcessWindows()
     {
@@ -605,7 +623,10 @@ internal sealed class OfficeApplicationController
     public (int Slide, int Click, int Clicks, int State) ShowPosition()
     {
         dynamic view = _showWindow!.View;
-        int slide = TryInt(() => view.CurrentShowPosition);
+        // CurrentShowPosition can be relative to a custom show. The Take and GoTo
+        // commands use the absolute slide index in the document.
+        int slide = TryInt(() => view.Slide.SlideIndex);
+        if (slide <= 0) slide = TryInt(() => view.CurrentShowPosition);
         int click = TryInt(() => view.GetClickIndex());
         int clicks = TryInt(() => view.GetClickCount());
         int state = TryInt(() => view.State, 1);
@@ -696,35 +717,38 @@ internal sealed class OfficeApplicationController
         }
         GC.Collect();
         GC.WaitForPendingFinalizers();
-        if (othersOpen) return;
+        if (othersOpen || _startedProcess == null) return;
         var deadline = Stopwatch.StartNew();
         while (deadline.ElapsedMilliseconds < 5000)
         {
-            if (!LingeringProcesses().Any()) return;
+            using var remaining = FindStartedProcess();
+            if (remaining == null) return;
             Thread.Sleep(200);
         }
-        foreach (var process in LingeringProcesses())
-        {
-            try { process.Kill(); process.WaitForExit(2000); } catch (Exception) { }
-        }
+        KillStartedProcesses();
     }
 
-    /// <summary>Ends the processes this controller started (a hung automation call); callable from any thread.</summary>
+    /// <summary>Ends only the identified application of this session, never an unknown process.</summary>
     public void KillStartedProcesses()
     {
-        foreach (var process in LingeringProcesses())
-        {
-            try { process.Kill(); process.WaitForExit(2000); } catch (Exception) { }
-        }
+        using var process = FindStartedProcess();
+        if (process == null) return;
+        try { process.Kill(); process.WaitForExit(2000); } catch (Exception) { }
     }
 
-    private IEnumerable<Process> LingeringProcesses()
+    private Process? FindStartedProcess()
     {
-        var started = _startedPids;
-        // Never wpsoffice: in integrated mode that one process also holds the operator's own documents
-        // of other types (a presentation next to our Writer session), so it is quit, not killed.
-        return SuiteProcesses().Where(p => !p.ProcessName.Equals("wpsoffice", StringComparison.OrdinalIgnoreCase))
-            .Where(p => started != null ? started.Contains(p.Id) : !_preexistingPids.Contains(p.Id));
+        var started = _startedProcess;
+        if (started == null) return null;
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(started.Id);
+            if (process.StartTime.ToUniversalTime() == started.StartedUtc) return process;
+        }
+        catch (Exception) { } // Exited or inaccessible. Never substitute another process.
+        process?.Dispose();
+        return null;
     }
 
     private void RestoreWriterOptions()

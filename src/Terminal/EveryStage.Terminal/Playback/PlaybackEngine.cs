@@ -435,16 +435,7 @@ public sealed partial class PlaybackEngine : IDisposable
     public void Stop()
     {
         ++_contentLoadVersion;
-        PassthroughTakePending = false;
-        // A stop ends the activity's preheat too: the held documents and show belong to the
-        // activity that just stopped, and keeping their applications open would outlive the
-        // output they were preheated for. Only the Program channel owns preheat — the Preview
-        // channel never runs a show, and stopping a preview must not steal the Program's.
-        if (Channel == PlaybackChannel.Program)
-        {
-            OfficeSessions.ReleasePrewarmedShow();
-            OfficeSessions.ReleasePrewarmedDocuments();
-        }
+        CancelActivityPrewarm();
         DropPreparedVideo();
         DropPreparedAudio();
         _waitingAudioOutput = null;
@@ -527,6 +518,7 @@ public sealed partial class PlaybackEngine : IDisposable
         _videoScaleMode = channel == PlaybackChannel.Preview ? EveryStage.Rendering.VideoScaleMode.FitWidth : EveryStage.Rendering.VideoScaleMode.Fit;
         _settingsStore = settingsStore;
         _settingsStore.DefaultAudioOutputChanged += OnDefaultAudioOutputChanged;
+        _settingsStore.SettingsChanged += OnPrewarmSettingsChanged;
         _scenarioStore = scenarioStore;
         if (_stateMachine != null) _stateMachine.StateChanged += OnOutputStateChanged;
     }
@@ -699,6 +691,11 @@ public sealed partial class PlaybackEngine : IDisposable
             PlaybackDeclinedByCastSwitch?.Invoke(file);
             return false;
         }
+
+        // Do not start Office for a declined Take. A device interrupt or disconnect
+        // cancels the sweep, so returning to the same activity must start a new one.
+        if (_currentActivity != null && !ReferenceEquals(_prewarmActivity, _currentActivity))
+            BeginActivityPrewarm(_currentActivity);
 
         // Program only: the picture is about to change — the transition layer freezes what is on the
         // big screen now (before anything below touches the output) and reveals the new item when ready.
@@ -1083,6 +1080,7 @@ public sealed partial class PlaybackEngine : IDisposable
     public void StopForDeviceCast()
     {
         ++_contentLoadVersion;
+        CancelActivityPrewarm();
         DropPreparedVideo();
         DropPreparedAudio();
         _waitingAudioOutput = null;
@@ -1126,6 +1124,7 @@ public sealed partial class PlaybackEngine : IDisposable
         // cannot draw afterwards, drop the frame the surface holds (its owner may dispose it), and
         // dispose the stay timer rather than only stopping it.
         ++_contentLoadVersion;
+        CancelActivityPrewarm();
         DropPreparedVideo();
         DropPreparedAudio();
         _waitingAudioOutput = null;
@@ -1176,10 +1175,12 @@ public sealed partial class PlaybackEngine : IDisposable
     public void Dispose()
     {
         ++_contentLoadVersion;
+        CancelActivityPrewarm();
         DropPreparedVideo();
         DropPreparedAudio();
         _output.ContentSurface.Disposed -= OnDocumentOutputDisposed;
         _settingsStore.DefaultAudioOutputChanged -= OnDefaultAudioOutputChanged;
+        _settingsStore.SettingsChanged -= OnPrewarmSettingsChanged;
         if (_stateMachine != null) _stateMachine.StateChanged -= OnOutputStateChanged;
         _stayDurationTimer?.Dispose();
         StopWaveformTimer();

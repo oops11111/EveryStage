@@ -43,6 +43,7 @@ internal sealed class FadeToBlackController : IDisposable
     private bool _holding;           // fully black, held: the timer only re-asserts z-order now
     private DateTime _lastTopAssert;
     private bool _disposed;
+    private bool _stopping;
 
     /// <summary>True while black is on screen — ramping out, held, or ramping back. The dock
     /// button's checked look and the hotkey's no-op decisions read this.</summary>
@@ -225,6 +226,24 @@ internal sealed class FadeToBlackController : IDisposable
         Changed?.Invoke();
     }
 
+    // Disconnect raises Idle synchronously. Keep the cover through the whole stop,
+    // including nested Reset calls, and release it once even if teardown fails.
+    internal void RunStop(bool handoff, Action stopSources)
+    {
+        if (_stopping) return;
+        _stopping = true;
+        try
+        {
+            try { if (handoff) CoverNow(); }
+            finally { stopSources(); }
+        }
+        finally
+        {
+            _stopping = false;
+            Reset();
+        }
+    }
+
     /// <summary>Synchronous, total reset: the curtain comes down and both dims return to full at
     /// once. Called when output stops (including F12 — never waits for a fade), when the state
     /// machine leaves Active, and when the program engine is swapped, so no dim can ever leak
@@ -232,7 +251,7 @@ internal sealed class FadeToBlackController : IDisposable
     /// re-asserting full dim, which is already the case).</summary>
     public void Reset()
     {
-        if (_disposed) return;
+        if (_disposed || _stopping) return;
         bool wasActive = _active;
         _timer.Stop();
         _holding = false;

@@ -29,17 +29,8 @@ public sealed partial class PlaybackEngine
             StartOrUpdateBackgroundAudio(file);
             return false;
         }
-        bool activityChanged = !ReferenceEquals(_currentActivity, activity);
         _currentActivity = activity;
         _currentFileIndex = fileIndex;
-        if (activityChanged)
-        {
-            PrewarmActivityConversions(activity);
-            OfficeSessions.ReleaseParkedSession();
-            OfficeSessions.ReleasePrewarmedShow();
-            OfficeSessions.ReleasePrewarmedDocuments();
-            PrewarmActivityPassthroughDocuments(activity);
-        }
         return PlayFile(file, trigger);
     }
 
@@ -57,6 +48,7 @@ public sealed partial class PlaybackEngine
             StartOrUpdateBackgroundAudio(file);
             return false;
         }
+        if (_currentActivity != null) CancelActivityPrewarm();
         _currentActivity = null;
         _currentFileIndex = -1;
         return PlayFile(file, trigger);
@@ -179,11 +171,6 @@ public sealed partial class PlaybackEngine
 
                 _currentActivity = activity;
                 _currentFileIndex = activity.Files.IndexOf(candidate);
-                PrewarmActivityConversions(activity);
-                OfficeSessions.ReleaseParkedSession();
-                OfficeSessions.ReleasePrewarmedShow();
-                OfficeSessions.ReleasePrewarmedDocuments();
-                PrewarmActivityPassthroughDocuments(activity);
                 PlayFile(candidate, PlaybackTrigger.ActivityAuto);
                 return true;
             }

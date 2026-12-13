@@ -20,12 +20,17 @@ SynchronizationContext.SetSynchronizationContext(context);
 Task tests = RunTests();
 while (!tests.IsCompleted) context.RunOne();
 tests.GetAwaiter().GetResult();
-Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "operator"
-    ? "Operator UI self-tests passed; remaining suites not run."
-    : "Windows content self-tests passed.");
+Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") switch
+{
+    "operator" => "Operator UI self-tests passed; remaining suites not run.",
+    "passthrough" => "Passthrough coordination tests passed; no Office or media output started.",
+    _ => "Windows content self-tests passed.",
+});
 
 static async Task RunTests()
 {
+    await PassthroughTests.RunAsync();
+    if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "passthrough") return;
     TestBoundedQueue();
     TestAspectRatioSizing();
     TestAudioOutputSelection();

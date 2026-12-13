@@ -353,6 +353,7 @@ public sealed class MainWindow : GradientForm
             () => _music,
             () => ProgramScreenBounds?.Invoke(),
             () => _settingsStore.Current.FadeToBlackMilliseconds);
+        _ftbController.Changed += UpdateStatusLabel;
         _musicBar = new MusicBar(_music) { Dock = DockStyle.Bottom };
         _musicDrawer = new MusicDrawer(_music, _library) { Dock = DockStyle.Bottom };
         _musicBar.PlaylistsRequested += _musicDrawer.Toggle;
@@ -624,6 +625,9 @@ public sealed class MainWindow : GradientForm
 
     public void UpdateDeviceCast(string? deviceName, bool connected, bool onProgram)
     {
+        // Local -> device can stay Active, so StateChanged need not fire. A local
+        // blackout must not mask the device while the black button is disabled.
+        if (onProgram && _ftbController.IsActive) _ftbController.Reset();
         _previewDock.UpdateDeviceCast(deviceName, connected, onProgram);
         _deviceInPreview = connected && !onProgram;
         if (!connected) SetDeviceSignalStalled(false);
@@ -1105,30 +1109,18 @@ public sealed class MainWindow : GradientForm
     /// <summary>DEV-18: FTB — the single choke point (title-bar 黑场 button, Ctrl+B, and the global
     /// black-screen hotkey when enabled in settings). Only while local media is on air: a device
     /// cast owns the program picture, and with nothing on air there is nothing to black out.
-    /// Never a stop: the output stays connected, and F12 still stops at once (StopProgramOutput
-    /// resets the controller first — or covers first, during a passthrough handoff).</summary>
+    /// The stop path keeps any active curtain in place until output has been retired.</summary>
     private void ToggleFadeToBlack()
     {
         if (_stateMachine.State != OutputState.Active || _stateMachine.Source != ProgramSource.LocalMedia || _playback == null) return;
         _ftbController.Toggle();
-        // The title-bar button has no 200 ms tick behind it (the dock's did): refresh its
-        // checked look here, at the toggle itself.
-        UpdateStatusLabel();
     }
 
-    private void StopProgramOutput()
+    private void StopProgramOutput() =>
+        _ftbController.RunStop(_playback?.IsPassthroughHandoff == true, StopProgramSources);
+
+    private void StopProgramSources()
     {
-        // A passthrough handoff: cover the screen FIRST — the direct show window is the picture,
-        // and the COM teardown below can wedge, so the show must be hidden before anything stops.
-        // The cover stays up through the stop; the tail Reset() takes it down once the show is
-        // gone. Anything else keeps the old order: reset first, so the curtain is down and both
-        // dims are full before anything else stops.
-        bool handoff = _playback?.IsPassthroughHandoff == true;
-        if (handoff) _ftbController.CoverNow();
-        else _ftbController.Reset();
-        // DEV-18: F12 / 停止输出 never waits for a fade — the FTB state resets first, synchronously,
-        // so the curtain is down and both dims are full before anything else stops. (During a
-        // handoff the cover went up first instead; the tail Reset() below takes it down.)
         // DEV-06: a pending Take decision dies with the stop — dismissing its notice resolves it
         // as cancelled, so a choice made after stopping can never take anything back on air.
         _pendingTakeToast?.Dismiss();
@@ -1145,9 +1137,6 @@ public sealed class MainWindow : GradientForm
         // change parks the session on purpose (PR #14 warm re-Take), and releasing there would
         // cold-start it.
         OfficeSessionManager.Shared.ReleaseParkedSession();
-        // The handoff cover (if any) comes down last: the show is gone by now, so the screen
-        // returns to the desktop instead of staying black.
-        if (handoff) _ftbController.Reset();
         _liveSection = null;
     }
 
@@ -1431,6 +1420,8 @@ public sealed class MainWindow : GradientForm
             _stateMachine.StateChanged -= OnStateChanged;
             _settingsStore.SettingsChanged -= OnSettingsChanged;
             _settingsStore.AudioOutputFallback -= OnAudioOutputFallback;
+            _ftbController.Changed -= UpdateStatusLabel;
+            _ftbController.Dispose();
             _music.Changed -= OnMusicChanged;
             _settingsPanel.Dispose();
             if (_playback != null)

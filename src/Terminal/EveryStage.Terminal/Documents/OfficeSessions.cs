@@ -103,8 +103,10 @@ public abstract class OfficeSession
         capture.Start();
         Capture = capture;
         LogEvent("capture_started", $"method={capture.ActiveMethod} fallback={capture.FallbackReason}");
-        _health.Change(1000, 1000);
+        StartHealthChecks();
     }
+
+    private protected void StartHealthChecks() => _health.Change(1000, 1000);
 
     private protected void StopCapture(bool keepLastFrame)
     {
@@ -344,6 +346,28 @@ public readonly record struct SlideShowPosition(int Slide, int SlideCount, int C
 
 public enum SlideShowScreen { Running = 1, Paused = 2, Black = 3, White = 4, Done = 5 }
 
+/// <summary>UI-thread owned. An in-flight preheat and a Take can share both the document
+/// open and the show start. Cancellation belongs to each waiter, not to the shared task.</summary>
+internal sealed class DeferredShowStart
+{
+    private Task? _start;
+    internal bool Started => _start != null;
+
+    internal async Task<bool> EnsureAsync(Task open, Func<bool> current, Func<Task> verify, Func<Task> start)
+    {
+        await open;
+        if (!current()) return false;
+        if (_start == null)
+        {
+            await verify();
+            if (!current()) return false;
+            _start ??= start();
+        }
+        await _start;
+        return current();
+    }
+}
+
 /// <summary>
 /// A presentation played as a native PowerPoint / WPS slide show (animations, transitions, embedded video
 /// and audio). The show runs full screen at the Program resolution in a window placed on the Program
@@ -378,15 +402,11 @@ public sealed class SlideShowSession : OfficeSession
     /// direct show adopted for a captured play is refused for the same reason.</summary>
     public bool DirectToScreen { get; set; }
 
-    /// <summary>Preheat: open the document (and strip transitions, when the policy says so) but do
-    /// not start the show yet — <see cref="StartDeferredShowAsync"/> starts it later. Consumed by
-    /// the open: once the document is open this is false again and <see cref="ShowDeferred"/> says
-    /// the show is still waiting.</summary>
-    internal bool DeferShowStart { get; set; }
-
-    /// <summary>True when the document is open but its show has not started (a preheated document
-    /// waiting for its Take). False once the show runs, and false when the session opened normally.</summary>
-    internal bool ShowDeferred { get; private set; }
+    // All direct shows have a separate open and start phase. Only the Take or next-show
+    // preheat starts one. Document-only preheat stops after EnsureOpenAsync.
+    private readonly DeferredShowStart _directStart = new();
+    internal bool ShowDeferred => DirectToScreen && Status == OfficeSessionStatus.Ready && !_directStart.Started;
+    internal bool CanConfigureDirectShow => DirectToScreen && !_directStart.Started;
 
     /// <summary>Whether the show window currently belongs on the Program display (set by the
     /// manager when it binds/unbinds the show): direct placement only applies there — a parked
@@ -422,14 +442,9 @@ public sealed class SlideShowSession : OfficeSession
 
     private protected override async Task AfterOpenAsync(DocumentPlaybackSettings settings)
     {
-        if (DeferShowStart)
+        if (DirectToScreen)
         {
-            // Preheat: the document is open (and stripped, when the policy says so) but the show
-            // waits for its Take. The session is Ready: health ticks and the status line see a
-            // live document, and position polling stays quiet until the show runs.
-            DeferShowStart = false;
             await ApplyTransitionPolicyAsync().ConfigureAwait(false);
-            ShowDeferred = true;
             SetStatus(OfficeSessionStatus.Ready, "已预热，等待上屏");
             LogEvent("show_preheated", $"slide={InitialSlide}");
             return;
@@ -437,23 +452,15 @@ public sealed class SlideShowSession : OfficeSession
         await StartShowAsync(InitialSlide, InitialBounds, logTiming: true).ConfigureAwait(false);
     }
 
-    /// <summary>Starts the show of a preheated document (see <see cref="ShowDeferred"/>): the same
-    /// start a normal open runs, minus the document open that already happened. Returns false
-    /// when there is no deferred show to start. The deferred flag is consumed on the session's
-    /// own STA thread, which serializes it with every other session operation: two callers
-    /// racing the same preheated document — a Take and the next-show preheat — start the show
-    /// exactly once, and the loser attaches to the running show instead. A wedged dispatcher
-    /// also returns false (the session is dead; the caller's status polling fails it over to
-    /// the fallback); failures inside the show start itself still throw like the normal open's.</summary>
-    internal async Task<bool> StartDeferredShowAsync(Rectangle bounds)
-    {
-        bool start;
-        try { start = await Dispatcher.InvokeAsync(() => { if (!ShowDeferred) return false; ShowDeferred = false; return true; }, CallTimeout).ConfigureAwait(false); }
-        catch (Exception) { return false; }
-        if (!start) return false;
-        await StartShowAsync(InitialSlide, bounds).ConfigureAwait(false);
-        return true;
-    }
+    internal Task<bool> EnsureDirectShowAsync(DocumentPlaybackSettings settings, Rectangle bounds, Func<bool> current)
+        => _directStart.EnsureAsync(EnsureOpenAsync(settings), current, async () =>
+        {
+            if (!ShowDeferred || !await VerifyDocumentAliveAsync())
+                throw new OfficeOperationException(OfficeStage.Control, SuiteName, Version, "预热的文档已断开");
+        }, () => StartShowAsync(InitialSlide, bounds, logTiming: true));
+
+    internal bool HasLiveDirectWindow => DirectToScreen && ShowRunning && Status == OfficeSessionStatus.Ready
+        && _showWindow != IntPtr.Zero && NativeMethods.IsWindow(_showWindow);
 
     /// <summary>A preheated document adopted for a real play: the application and the document must
     /// still be alive (a dead one is never resurrected — the caller cold-starts instead). Never
@@ -500,7 +507,7 @@ public sealed class SlideShowSession : OfficeSession
         var showStage = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            window = await Dispatcher.InvokeAsync(() => Controller.StartSlideShow(slide, EndSlide, Loop, bounds, DirectToScreen), CallTimeout).ConfigureAwait(false);
+            window = await Dispatcher.InvokeAsync(() => Controller.StartSlideShow(slide, EndSlide, Loop, bounds, DirectToScreen, OnProgramDisplay), CallTimeout).ConfigureAwait(false);
         }
         catch (TimeoutException ex) { throw new OfficeOperationException(OfficeStage.StartSlideShow, SuiteName, Version, ex.Message, ex); }
         showMs = showStage.ElapsedMilliseconds;
@@ -508,7 +515,10 @@ public sealed class SlideShowSession : OfficeSession
         ShowRunning = true;
         if (!DirectToScreen) StartCapture(window, null);
         await RefreshPositionAsync().ConfigureAwait(false);
+        if (!ShowRunning || Status is OfficeSessionStatus.Failed or OfficeSessionStatus.Ended or OfficeSessionStatus.Closed)
+            throw Error ?? new OfficeOperationException(OfficeStage.StartSlideShow, SuiteName, Version, "放映启动时已结束");
         SetStatus(OfficeSessionStatus.Ready);
+        if (DirectToScreen) StartHealthChecks();
         LogEvent("show_started", $"slide={slide} bounds={bounds}");
         // Change 3: one summary event per first open, so a slow Take can be told apart by stage.
         if (logTiming) LogEvent("show_open_timing", $"start={_appStartMs}ms open={_openFileMs}ms strip={stripMs}ms show={showMs}ms");
@@ -534,17 +544,35 @@ public sealed class SlideShowSession : OfficeSession
     {
         _bounds = bounds;
         if (_showWindow != IntPtr.Zero && NativeMethods.IsWindow(_showWindow)) PlaceShowWindow(_showWindow, bounds);
+        else if (DirectToScreen && OnProgramDisplay && ShowRunning)
+            throw new OfficeOperationException(OfficeStage.GetWindow, SuiteName, Version, "直通放映窗口已经关闭");
     }
 
     /// <summary>Places a show window the way <see cref="PlaceShow"/> would at <paramref name="bounds"/>:
     /// direct (topmost, no activation) for a direct show on the Program display, bottom otherwise.</summary>
     private void PlaceShowWindow(IntPtr window, Rectangle bounds)
     {
-        if (DirectToScreen && OnProgramDisplay) OfficeApplicationController.PlaceShowWindowDirect(window, bounds);
+        if (DirectToScreen && OnProgramDisplay)
+        {
+            OfficeApplicationController.PlaceShowWindowDirect(window, bounds);
+            Controller.ActivatePresenterView(bounds);
+        }
         else OfficeApplicationController.PlaceShowWindow(window, bounds);
     }
 
-    private protected override void OnHealthTick() => _ = RefreshPositionAsync();
+    private int _pollingPosition;
+
+    private protected override void OnHealthTick()
+    {
+        if (Status == OfficeSessionStatus.Ready && Interlocked.Exchange(ref _pollingPosition, 1) == 0)
+            _ = PollPositionAsync();
+    }
+
+    private async Task PollPositionAsync()
+    {
+        try { await RefreshPositionAsync().ConfigureAwait(false); }
+        finally { Volatile.Write(ref _pollingPosition, 0); }
+    }
 
     private async Task RefreshPositionAsync()
     {
@@ -811,21 +839,25 @@ public sealed class OfficeSessionManager
             }
             ReleasePrewarmedShow();
         }
-        if (TryAdoptPrewarmedDocument(path, suite, directToScreen) is { } held)
+        var session = TryAdoptPrewarmedDocument(path, suite, directToScreen)
+            ?? Acquire(path, DocumentFormat.Presentation, () => new SlideShowSession(path, suite, _log)
+            {
+                InitialSlide = startSlide,
+                EndSlide = endSlide,
+                Loop = loop,
+                InitialBounds = forProgram ? programBounds : ParkingBounds,
+                DirectToScreen = directToScreen,
+            }, candidate => candidate.Suite == suite && candidate.DirectToScreen == directToScreen
+                && (!directToScreen || candidate.CanConfigureDirectShow
+                    || (candidate.EndSlide == endSlide && candidate.Loop == loop)));
+        // Both a held document and a still-opening sweep share this path. Only the
+        // eventual Take knows the requested start slide, end slide and loop policy.
+        if (session.CanConfigureDirectShow)
         {
-            if (forProgram) BindProgram(held, programBounds);
-            else held.OnProgramDisplay = false;
-            return held;
+            session.InitialSlide = startSlide;
+            session.EndSlide = endSlide;
+            session.Loop = loop;
         }
-        var session = Acquire(path, DocumentFormat.Presentation, () => new SlideShowSession(path, suite, _log)
-        {
-            InitialSlide = startSlide,
-            EndSlide = endSlide,
-            Loop = loop,
-            InitialBounds = forProgram ? programBounds : ParkingBounds,
-        });
-        session.DirectToScreen = directToScreen;
-        session.OnProgramDisplay = forProgram;
         if (forProgram) BindProgram(session, programBounds);
         return session;
     }
@@ -1036,9 +1068,10 @@ public sealed class OfficeSessionManager
         if (parked != null) _ = ReleaseAsync(parked);
     }
 
-    private T Acquire<T>(string path, DocumentFormat format, Func<T> create) where T : OfficeSession
+    private T Acquire<T>(string path, DocumentFormat format, Func<T> create, Func<T, bool>? compatible = null) where T : OfficeSession
     {
         var existing = _sessions.OfType<T>().FirstOrDefault(s => s.Format == format
+            && (compatible == null || compatible(s))
             && !ReferenceEquals(s, _parked)
             && !ReferenceEquals(s, _prewarmedShow)
             && !_prewarmedDocuments.Any(held => ReferenceEquals(held.Session, s))
