@@ -50,9 +50,7 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
     private readonly UdpClient _socket;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _pendingGate = new();
-    private Guid _lastStartMessageId;
-    private Guid _lastStartDeviceId;
-    private Task<CastStartResult>? _lastStartResult;
+    private readonly CastStartReplies _startReplies = new();
     private readonly Dictionary<string, PendingRequest> _pendingRequests = new();
     private readonly Dictionary<string, (DiscoveryProtocol.PairResponseMessage Response, IPEndPoint RemoteEndPoint, DateTimeOffset CreatedAt)> _pairResponseCache = new();
     private readonly Dictionary<(IPAddress Address, string Reason), DateTimeOffset> _lastCastStartRejection = new();
@@ -128,7 +126,6 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
         IPEndPoint CasterEndPoint, Guid MediaSessionId, byte[] VideoKey, byte[] AudioKey,
         Action<bool, string?, bool> CompleteStart);
 
-    private readonly record struct CastStartResult(bool Ready, string? Error, bool Pending);
 
     // Bug fixed here: same "step one succeeds and gets kept, step two throws, nothing disposes
     // step one" shape as CastReceiver's own RtpReceiver construction fix (see this project's
@@ -377,7 +374,8 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
             _connectionLog.LogCastStart(msg.SenderDeviceId.ToString(), "ignored_malformed", $"from {remoteEndPoint}");
             return;
         }
-        if (msg.MessageId != _lastStartMessageId)
+        var previous = _startReplies.Find(msg.SenderDeviceId, msg.MessageId);
+        if (previous == null)
             _connectionLog.LogCastStart(msg.SenderDeviceId.ToString(), "received", $"from {remoteEndPoint}, {msg.Width}x{msg.Height}");
         var device = _pairedDevices.Find(msg.SenderDeviceId);
         if (device == null || !PairingSecurity.IsSupportedKey(device.PairingKey, device.PairingKeyFormatVersion))
@@ -398,7 +396,7 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
             _connectionLog.LogDisconnected(msg.DeviceId.ToString(), "cast_start_rejected_not_allowed");
             return;
         }
-        if (msg.MessageId == _lastStartMessageId && _lastStartResult != null)
+        if (previous != null)
         {
             // Idempotent retry: this exact cast_start was already acted on, so re-send the
             // cached outcome instead of starting a second cast. De-duplication is deliberately
@@ -409,13 +407,12 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
             // cast_start_ack to whatever source address the datagram claimed. That bypassed the
             // only bound this protocol places on replay age.
             if (!ReplayGuard.IsFresh(msg, DateTimeOffset.UtcNow)) return;
-            _ = SendStartResultAsync(msg, device.PairingKey!, remoteEndPoint, _lastStartResult);
+            _ = SendStartResultAsync(msg, device.PairingKey!, remoteEndPoint, previous.Result);
             return;
         }
         if (!AcceptFresh(msg, "cast_start")) return;
         _sightings[msg.SenderDeviceId] = (remoteEndPoint.Address, DateTimeOffset.Now);
-        _lastStartMessageId = msg.MessageId;
-        _lastStartDeviceId = msg.SenderDeviceId;
+        var request = _startReplies.Begin(msg.SenderDeviceId, msg.MessageId);
         var answered = new StrongBox<bool>(false);
         void Complete(bool ready, string? error, bool pending = false)
         {
@@ -427,7 +424,7 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
                 _activeCasterKey = device.PairingKey;
             }
             var task = Task.FromResult(new CastStartResult(ready, error, pending));
-            _lastStartResult = task;
+            request.Result = task;
             _ = SendStartResultAsync(msg, device.PairingKey!, remoteEndPoint, task);
         }
         if (CastStartRequested == null) { Complete(false, "终端接收服务尚未就绪。"); return; }
@@ -612,11 +609,7 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
     /// True when it was casting.</summary>
     public bool RevokeActiveCast(Guid deviceId)
     {
-        if (_lastStartDeviceId == deviceId)
-        {
-            _lastStartMessageId = Guid.Empty;
-            _lastStartResult = null;
-        }
+        _startReplies.Retire(deviceId);
         if (_activeCasterDeviceId != deviceId) return false;
         _activeCasterDeviceId = null;
         _activeCasterKey = null;
@@ -642,11 +635,7 @@ public sealed class DiscoveryService : IDeviceCastTransport, IDisposable
         }
         // Retire the idempotent-retry memo with the session it belongs to. Leaving it armed kept
         // the fast path above answering replays of a cast_start whose cast had already ended.
-        if (_lastStartDeviceId == msg.SenderDeviceId)
-        {
-            _lastStartMessageId = Guid.Empty;
-            _lastStartResult = null;
-        }
+        _startReplies.Retire(msg.SenderDeviceId);
     }
 
     // Pairing requests are the one unauthenticated entry point (there is no key yet), so they are bounded

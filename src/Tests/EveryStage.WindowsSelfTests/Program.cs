@@ -22,6 +22,7 @@ while (!tests.IsCompleted) context.RunOne();
 tests.GetAwaiter().GetResult();
 Console.WriteLine(Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") switch
 {
+    "cast-replies" => "Cast reply tests passed; no network or output used.",
     "operator" => "Operator UI self-tests passed; remaining suites not run.",
     "passthrough" => "Passthrough coordination tests passed; no Office or media output started.",
     "worker" => "Playback worker tests passed; no media output started.",
@@ -36,6 +37,8 @@ static async Task RunTests()
         await PlaybackWorkerTests.RunAsync();
         return;
     }
+    await TestCastStartReplies();
+    if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "cast-replies") return;
     await PassthroughTests.RunAsync();
     if (Environment.GetEnvironmentVariable("ES_SELFTEST_SUITE") == "passthrough") return;
     TestBoundedQueue();
@@ -132,6 +135,32 @@ static async Task RunTests()
         CastVideoTests.Run();
     }
     finally { ThumbnailDiskCache.Shared = previousThumbnailCache; Directory.Delete(directory, true); }
+}
+
+static async Task TestCastStartReplies()
+{
+    var replies = new CastStartReplies();
+    var firstId = Guid.NewGuid();
+    var secondId = Guid.NewGuid();
+    var message = Guid.NewGuid();
+    var first = replies.Begin(firstId, message);
+    first.Result = Task.FromResult(new CastStartResult(true, null, false));
+    var next = replies.Begin(secondId, message);
+    Require(replies.Find(firstId, message) == null && (await replies.Find(secondId, message)!.Result).Pending,
+        "A new request inherited a previous sender's answer.");
+    next.Result = Task.FromResult(new CastStartResult(true, null, false));
+    first.Result = Task.FromResult(new CastStartResult(false, "superseded", false));
+    replies.Retire(firstId);
+    Require((await replies.Find(secondId, message)!.Result).Ready, "An earlier decision changed a newer reply.");
+    Guid retry = Guid.NewGuid();
+    var restart = replies.Begin(secondId, retry);
+    next.Result = Task.FromResult(new CastStartResult(false, "late", false));
+    Require(replies.Find(secondId, message) == null && (await restart.Result).Pending,
+        "A reconnect inherited a stale decision.");
+    replies.Retire(secondId);
+    restart.Result = Task.FromResult(new CastStartResult(true, null, false));
+    Require(replies.Find(secondId, retry) == null, "Late answer revived a retired session.");
+    Console.WriteLine("PASS: cast retries isolate pending, completed and retired requests");
 }
 
 // Stop / 急停 / cast teardown join worker threads with a bound: a hung worker is abandoned, not waited on.

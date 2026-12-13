@@ -825,13 +825,15 @@ internal static class PreviewProgramTests
         string? lastReplacementNewDevice = null;
         string? lastReplacementCurrentDevice = null;
         bool lastReplacementCurrentOnProgram = false;
+        bool failNextStart = false;
         DeviceCastController? controller = null;
         controller = new DeviceCastController(window, identity.DeviceId, transport, logger, machine,
             () => overlay, () => programVideo, () => program,
             (surface, width, height, videoPort, hasAudio, audioSampleRate, audioChannels, audioPort,
                 audioIsAac, payloadType, audioPayloadType, mediaSessionId, videoKey, audioKey, allowedSender) =>
             {
-                currentStream = new FakeDeviceCastStream();
+                currentStream = new FakeDeviceCastStream { FailStart = failNextStart };
+                failNextStart = false;
                 streams.Add(currentStream);
                 return currentStream;
             },
@@ -898,6 +900,7 @@ internal static class PreviewProgramTests
                 "Preview status should report the Terminal device id and OnProgram=false.");
 
             controller.TakeToProgram();
+            controller.TakeToProgram(); // Double activation must keep the original restore point.
             Require(machine.Source == ProgramSource.DeviceCast && program.State == PlaybackChannelState.Idle,
                 "投屏 did not move the device to Program and stop local playback.");
             Require(currentStream.AttachCount == 1 && !currentStream.AudioMuted, "投屏 did not attach/unmute the stream.");
@@ -1028,6 +1031,17 @@ internal static class PreviewProgramTests
             Require(WaitFor(() => machine.Source == ProgramSource.LocalMedia && program.State == PlaybackChannelState.Playing, 5000),
                 "Decode/present failure while on Program did not restore local Program content.");
             Require(!controller.HasReceiver && currentStream.Disposed, "Decode/present failure did not release the receiver.");
+
+            ConnectSync(timeoutDevice);
+            controller.TakeToProgram();
+            failNextStart = true;
+            var failedReplies = new List<bool>();
+            ConnectSync(CastInfo(timeoutDevice.DeviceId, "重连失败", (ready, error, pending) =>
+                failedReplies.Add(!pending && !ready && !string.IsNullOrEmpty(error))));
+            Require(failedReplies.SequenceEqual(new[] { true }) && !controller.HasReceiver && currentStream!.Disposed,
+                "Failed reconnect did not release the partial receiver and reject once.");
+            Require(WaitFor(() => machine.Source == ProgramSource.LocalMedia && program.State == PlaybackChannelState.Playing, 5000),
+                "Failed reconnect did not restore the local file.");
 
             program.Stop();
             machine.Disconnect();
@@ -1685,7 +1699,12 @@ internal static class PreviewProgramTests
         public int DetachCount { get; private set; }
         public bool Disposed { get; private set; }
 
-        public void Start() => StartCount++;
+        public bool FailStart { get; init; }
+        public void Start()
+        {
+            StartCount++;
+            if (FailStart) throw new IOException("Simulated cast receiver failure.");
+        }
         public void AttachProgram(VideoSurface surface) => AttachCount++;
         public void DetachProgram() => DetachCount++;
         public void Dispose() => Disposed = true;
