@@ -435,6 +435,9 @@ public sealed class SettingsPanel : UserControl
             // P-07: the Resize handler skips hidden sections, so fit the newly shown one now,
             // at the page's current width (same formula as that handler).
             sections[index].FitToWidth(SectionWidth(sections[index]));
+            // A previously hidden section still contributes its old scroll extent
+            // for one layout pass. Reconcile it before focus scrolls to the slider.
+            page.PerformLayout();
             for (int i = 0; i < navButtons.Count; i++)
             {
                 if (i == index)
