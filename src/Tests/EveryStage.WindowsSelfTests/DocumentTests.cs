@@ -1804,16 +1804,25 @@ internal static class DocumentTests
                     using var shot = new Bitmap(window.Width, window.Height);
                     window.DrawToBitmap(shot, new Rectangle(Point.Empty, window.Size));
                     shot.Save(Path.Combine(output, $"{size.Width}x{size.Height}-{theme}-{page.TrimStart('_').Replace("Panel", "")}.png"), ImageFormat.Png);
-                    if (page == "_settingsPanel" && FindByTypeName(window, "SlideTransitionPicker") is { } picker
-                        && picker.Parent?.Parent is ScrollableControl scroller)
+                    if (page == "_settingsPanel")
                     {
-                        // The PPT 翻页过场 section: scroll it into view for its own screenshot.
-                        scroller.ScrollControlIntoView(picker.Parent);
+                        // Settings now shows one section at a time. Scrolling a hidden picker
+                        // used to produce a second screenshot of Appearance in all six cases.
+                        var settingsPage = (SettingsPanel)type.GetField(page, flags)!.GetValue(window)!;
+                        var picker = Descendants(settingsPage).OfType<SlideTransitionPicker>().Single();
+                        Require(!picker.Visible, "Settings screenshot did not start on Appearance");
+                        settingsPage.RevealSlideTransition();
                         Pump(150);
+                        Require(picker.Visible && picker.Width > 0 && picker.Height > 0
+                            && settingsPage.RectangleToScreen(settingsPage.ClientRectangle)
+                                .IntersectsWith(picker.RectangleToScreen(picker.ClientRectangle)),
+                            $"PPT transition controls not visible for {theme} at {size}");
                         using var slides = new Bitmap(window.Width, window.Height);
                         window.DrawToBitmap(slides, new Rectangle(Point.Empty, window.Size));
                         slides.Save(Path.Combine(output, $"{size.Width}x{size.Height}-{theme}-settings-transitions.png"), ImageFormat.Png);
-                        scroller.AutoScrollPosition = Point.Empty;
+                        Descendants(settingsPage).OfType<Button>().Single(b => b.Text == "外观").PerformClick();
+                        Pump(100);
+                        Require(!picker.Visible, "PPT transitions remained visible after returning to Appearance");
                     }
                 }
             }
