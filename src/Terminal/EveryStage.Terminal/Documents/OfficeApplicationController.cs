@@ -151,10 +151,8 @@ public static class OfficeInstallation
 /// the owning <see cref="StaDispatcher"/> thread. Failures throw <see cref="OfficeOperationException"/>
 /// carrying the stage.
 ///
-/// Process hygiene: the controller remembers which processes of that application already existed before
-/// it started. <see cref="Quit"/> only quits the application when no other documents remain open in it,
-/// and afterwards terminates any process it started that is still lingering (PowerPoint and Word often
-/// keep running for seconds after Quit) — never a process that was already running.
+/// Only an application identified at startup and confirmed empty may be asked to quit.
+/// A hung or shared Office instance can contain unrelated edits and must not be killed.
 /// </summary>
 internal sealed class OfficeApplicationController
 {
@@ -294,7 +292,7 @@ internal sealed class OfficeApplicationController
         try
         {
             _app!.Visible = visible;
-            try { _app.DisplayAlerts = 0; } catch (Exception) { }
+            if (_startedProcess != null) try { _app.DisplayAlerts = 0; } catch (Exception) { }
             // Encrypted .docx files are refused before this call (IsPasswordProtected). A dummy password
             // argument (to make encrypted .doc files fail fast) made Word wait on a dialog even for
             // unencrypted documents, so an encrypted .doc is left to the open timeout instead.
@@ -344,7 +342,15 @@ internal sealed class OfficeApplicationController
     public bool WriterIsReadOnly => TryBool(() => _document!.ReadOnly);
 
     /// <summary>The open document (or presentation) has unsaved edits.</summary>
-    public bool IsDirty => _document != null && !TryBool(() => _document!.Saved, fallback: true);
+    public bool IsDirty
+    {
+        get
+        {
+            if (_document == null) return false;
+            object saved = _document.Saved ?? throw new InvalidOperationException("无法读取文档保存状态。");
+            return !Convert.ToBoolean(saved);
+        }
+    }
 
     private static bool TryBool(Func<object> get, bool fallback = false)
     {
@@ -406,7 +412,7 @@ internal sealed class OfficeApplicationController
         _path = path;
         try
         {
-            try { _app!.DisplayAlerts = 1; } catch (Exception) { } // ppAlertsNone
+            if (_startedProcess != null) try { _app!.DisplayAlerts = 1; } catch (Exception) { } // ppAlertsNone
             // Arguments: FileName, ReadOnly, Untitled, WithWindow (msoTrue = -1, msoFalse = 0).
             _document = _app!.Presentations.Open(path, 0, 0, withWindow ? -1 : 0);
             _openedWithWindow = withWindow;
@@ -611,14 +617,18 @@ internal sealed class OfficeApplicationController
         return set;
     }
 
-    public bool ShowRunning
+    // An unanswered poll is not evidence that the show ended. Only a missing
+    // window, a disconnected COM object or an explicit Done state means end.
+    internal bool? ReadShowRunning()
     {
-        get
-        {
-            if (_showWindow == null) return false;
-            try { _ = _showWindow.View.State; return true; } catch (Exception) { return false; }
-        }
+        if (_showWindow == null) return false;
+        try { _ = _showWindow.View.State; return true; }
+        catch (COMException ex) when (ex.HResult is unchecked((int)0x800706BA)
+            or unchecked((int)0x80010108) or unchecked((int)0x800401FD)) { return false; }
+        catch (Exception) { return null; }
     }
+
+    public bool ShowRunning => ReadShowRunning() == true;
 
     public (int Slide, int Click, int Clicks, int State) ShowPosition()
     {
@@ -678,62 +688,53 @@ internal sealed class OfficeApplicationController
 
     // ── Close / quit ─────────────────────────────────────────────────────────────────────────────
 
-    public void CloseDocument(bool saveChanges)
+    public void CloseDocument(bool saveChanges, bool discardChanges = false)
     {
         if (_showWindow != null) ExitShow();
         if (_document == null) return;
         try
         {
             if (saveChanges) _document.Save();
-            if (_kind == OfficeAppKind.Writer) _document.Close(0); // wdDoNotSaveChanges (after the explicit save)
-            else { try { _document.Saved = -1; } catch (Exception) { } _document.Close(); }
+            // Recheck on the STA immediately before closing. Office can return from Save
+            // without saving (cancelled Save As), or an edit may have landed since the prompt.
+            if (!discardChanges && IsDirty)
+                throw new InvalidOperationException("仍有未保存的修改，请在编辑器中保存或另存后重试。");
+            if (_kind == OfficeAppKind.Writer) _document.Close(0);
+            else
+            {
+                if (discardChanges) _document.Saved = -1;
+                _document.Close();
+            }
         }
         catch (Exception ex) { throw Fail(OfficeStage.Close, $"关闭文档失败：{ex.Message}", ex); }
-        finally
-        {
-            try { Marshal.FinalReleaseComObject(_document); } catch (Exception) { }
-            _document = null;
-        }
+        // Keep the COM reference on failure so a retry can still save the document.
+        try { Marshal.FinalReleaseComObject(_document); } catch (Exception) { }
+        _document = null;
     }
 
-    /// <summary>Quits the application if it holds no other documents, releases COM, and ends any process
-    /// this controller started that is still running a few seconds later.</summary>
+    internal static bool CanQuitApplication(bool ownsProcess, Func<object?> readCount)
+    {
+        if (!ownsProcess) return false;
+        try { return readCount() is int count && count == 0; }
+        catch (Exception) { return false; }
+    }
+
     public void Quit()
     {
-        try { if (_document != null) CloseDocument(saveChanges: false); } catch (Exception) { }
-        bool othersOpen = false;
-        if (_app != null)
+        // Conversion owns a hidden, read-only source. Never turn a failed editor
+        // close into an implicit discard by retrying it here.
+        if (_document != null) CloseDocument(saveChanges: false);
+        if (_app == null) return;
+        RestoreWriterOptions();
+        using var owned = FindStartedProcess();
+        if (CanQuitApplication(owned != null, () => _kind == OfficeAppKind.Writer
+            ? _app.Documents.Count : _app.Presentations.Count))
         {
-            RestoreWriterOptions();
-            othersOpen = _kind == OfficeAppKind.Writer
-                ? TryInt(() => _app.Documents.Count) > 0
-                : TryInt(() => _app.Presentations.Count) > 0;
-            if (!othersOpen)
-            {
-                try { if (_kind == OfficeAppKind.Writer) _app.Quit(0); else _app.Quit(); } catch (Exception) { }
-            }
-            try { Marshal.FinalReleaseComObject(_app); } catch (Exception) { }
-            _app = null;
+            try { if (_kind == OfficeAppKind.Writer) _app.Quit(0); else _app.Quit(); } catch (Exception) { }
         }
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        if (othersOpen || _startedProcess == null) return;
-        var deadline = Stopwatch.StartNew();
-        while (deadline.ElapsedMilliseconds < 5000)
-        {
-            using var remaining = FindStartedProcess();
-            if (remaining == null) return;
-            Thread.Sleep(200);
-        }
-        KillStartedProcesses();
-    }
-
-    /// <summary>Ends only the identified application of this session, never an unknown process.</summary>
-    public void KillStartedProcesses()
-    {
-        using var process = FindStartedProcess();
-        if (process == null) return;
-        try { process.Kill(); process.WaitForExit(2000); } catch (Exception) { }
+        try { Marshal.FinalReleaseComObject(_app); } catch (Exception) { }
+        _app = null;
+        _startedProcess = null;
     }
 
     private Process? FindStartedProcess()

@@ -30,6 +30,7 @@ internal static class PassthroughTests
         await StaleRequestsAsync();
         await FailedStartAsync();
         await SessionOwnershipAsync();
+        await OfficeFailureTests.RunAsync();
         StopOrder();
     }
 

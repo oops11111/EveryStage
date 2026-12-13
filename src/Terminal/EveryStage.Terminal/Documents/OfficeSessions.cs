@@ -26,6 +26,7 @@ public abstract class OfficeSession
     private SharedFrame? _lastFrame; // survives a lost capture (Program keeps the last frame)
     private readonly object _frameGate = new();
     internal int References;
+    internal bool RetainedAfterClose;
 
     private protected OfficeSession(string path, DocumentFormat format, OfficeSuite suite, OfficeAppKind kind, DocumentLogger log)
     {
@@ -187,21 +188,11 @@ public abstract class OfficeSession
         catch (Exception ex)
         {
             ReportOpenProgress(null);
-            // DEV-02: a stage timeout is wrapped with its own stage above but still counts as a
-            // timeout for the kill decision below — only terminating the hung process ends a dialog
-            // blocked inside WPS/Office.
-            bool timedOut = ex is TimeoutException || ex is OfficeOperationException { InnerException: TimeoutException };
             Fail(ex is TimeoutException ? new OfficeOperationException(OfficeStage.OpenFile, SuiteName, Version, ex.Message, ex) : ex);
             StopCapture(keepLastFrame: false);
             _health.Change(Timeout.Infinite, Timeout.Infinite);
-            // Leave no application behind: a hung call (a dialog inside WPS/Office) can only be ended by
-            // terminating the process this session started; otherwise quit it normally.
-            if (timedOut) Controller.KillStartedProcesses();
-            else
-            {
-                try { await Dispatcher.InvokeAsync(() => { Controller.Quit(); return true; }, TimeSpan.FromSeconds(20)).ConfigureAwait(false); }
-                catch (Exception) { Controller.KillStartedProcesses(); }
-            }
+            // ReleaseAsync owns cleanup even on failure. An editor may already
+            // have opened before capture failed. Do not bypass its save decision.
             throw Error!;
         }
     }
@@ -216,38 +207,27 @@ public abstract class OfficeSession
     /// reported as modified by WPS/PowerPoint just for running or exporting, so only the editor counts.</summary>
     private protected virtual bool MayHaveEdits => true;
 
-    /// <summary>Whether the open document has unsaved edits (false when it cannot be asked).</summary>
-    public async Task<bool> IsDirtyAsync()
+    // Unknown is distinct from clean. In particular an Office modal dialog can
+    // reject the COM read while there are unsaved changes in the editor.
+    internal async Task<bool?> ReadDirtyAsync()
     {
         if (!MayHaveEdits) return false;
         try { return await Dispatcher.InvokeAsync(() => Controller.IsDirty, TimeSpan.FromSeconds(3)).ConfigureAwait(false); }
-        catch (Exception) { return false; }
+        catch (Exception) { return null; }
     }
 
-    /// <summary>Closes the document (saving first when asked), quits the application and stops the
-    /// capture. Never throws; failures are logged.</summary>
-    public async Task CloseAsync(bool saveChanges)
+    public async Task<bool> IsDirtyAsync() => await ReadDirtyAsync().ConfigureAwait(false) != false;
+
+    public async Task CloseAsync(bool saveChanges, bool discardChanges = false)
     {
         if (Status == OfficeSessionStatus.Closed) return;
-        _health.Change(Timeout.Infinite, Timeout.Infinite);
+        await Dispatcher.InvokeAsync(() =>
+        {
+            Controller.CloseDocument(saveChanges, discardChanges || !MayHaveEdits);
+            Controller.Quit();
+            return true;
+        }, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         StopCapture(keepLastFrame: false);
-        try
-        {
-            await Dispatcher.InvokeAsync(() =>
-            {
-                try { Controller.CloseDocument(saveChanges); }
-                catch (Exception ex) { _log.LogFailure(OfficeOperationException.StageName(OfficeStage.Close), SourcePath, SuiteName, Version, ex); }
-                Controller.Quit();
-                return true;
-            }, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _log.LogFailure(OfficeOperationException.StageName(OfficeStage.Close), SourcePath, SuiteName, Version, ex);
-            // Same as a hung open: a blocked application (a dialog inside WPS/Office) would otherwise
-            // outlive EveryStage and keep the file locked, so the next open comes up read-only.
-            if (ex is TimeoutException) Controller.KillStartedProcesses();
-        }
         _health.Dispose();
         Dispatcher.Dispose();
         SharedFrame? last;
@@ -579,7 +559,13 @@ public sealed class SlideShowSession : OfficeSession
         if (!ShowRunning || Status is OfficeSessionStatus.Editing or OfficeSessionStatus.Closed) return;
         try
         {
-            var (slide, click, clicks, state) = await Dispatcher.InvokeAsync(() => Controller.ShowRunning ? Controller.ShowPosition() : (0, 0, 0, Controller.ApplicationAlive ? 5 : -1), CallTimeout).ConfigureAwait(false);
+            var (slide, click, clicks, state) = await Dispatcher.InvokeAsync(() => Controller.ReadShowRunning() switch
+            {
+                true => Controller.ShowPosition(),
+                false => (0, 0, 0, Controller.ApplicationAlive ? 5 : -1),
+                null => (0, 0, 0, 0),
+            }, CallTimeout).ConfigureAwait(false);
+            if (state == 0 || !ShowRunning || Status is OfficeSessionStatus.Closed or OfficeSessionStatus.Editing) return;
             if (state < 0) { OnApplicationExited(); return; }
             var position = new SlideShowPosition(slide, SlideCount, click, clicks, (SlideShowScreen)Math.Clamp(state, 1, 5));
             bool ended = position.Screen == SlideShowScreen.Done;
@@ -687,7 +673,7 @@ public sealed class SlideShowSession : OfficeSession
         await Dispatcher.InvokeAsync(() =>
         {
             Controller.ExitShow();
-            if (Controller.IsDocumentOpen) Controller.CloseDocument(saveChanges: false);
+            if (Controller.IsDocumentOpen) Controller.CloseDocument(saveChanges: false, discardChanges: true);
             Controller.OpenPresentation(SourcePath, withWindow: true);
             return true;
         }, CallTimeout).ConfigureAwait(false);
@@ -702,18 +688,27 @@ public sealed class SlideShowSession : OfficeSession
 
     /// <summary>"重新载入放映": closes the editor (saving when asked) and restarts the show near the slide
     /// it was on.</summary>
-    public async Task ReloadAsync(bool saveEdits)
+    public async Task ReloadAsync(bool saveEdits, bool discardEdits = false)
     {
         int slide = Status == OfficeSessionStatus.Editing ? _editSlide : Math.Max(1, Position.Slide);
         SetStatus(OfficeSessionStatus.Opening, "正在重新载入放映…");
-        await Dispatcher.InvokeAsync(() =>
+        try
         {
-            Controller.ExitShow();
-            if (Controller.IsDocumentOpen) Controller.CloseDocument(saveEdits);
-            Controller.OpenPresentation(SourcePath, withWindow: false);
-            SlideCount = Controller.SlideCount;
-            return true;
-        }, CallTimeout).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                Controller.ExitShow();
+                if (Controller.IsDocumentOpen) Controller.CloseDocument(saveEdits, discardEdits || !_editorOpened);
+                _editorOpened = false;
+                Controller.OpenPresentation(SourcePath, withWindow: false);
+                SlideCount = Controller.SlideCount;
+                return true;
+            }, CallTimeout).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus(_editorOpened ? OfficeSessionStatus.Editing : OfficeSessionStatus.Disconnected, ex.Message);
+            throw;
+        }
         // The document was re-opened, so its transitions are back: strip again on the next start.
         _strippedPolicy = null;
         lock (_slideImages) _slideImages.Clear();
@@ -803,9 +798,10 @@ public sealed class OfficeSessionManager
     /// <summary>Asked (on the UI thread) when a session with unsaved edits closes: true = save,
     /// false = discard, null = abort the close (DEV-06: the operator dismissed the decision without
     /// choosing — the session stays open with its edits intact, and is asked about again later).
-    /// Unset (tests) discards. Never a modal: the answer arrives asynchronously.</summary>
+    /// No callback or no answer keeps the document open.</summary>
     public Func<OfficeSession, Task<bool?>>? ConfirmSaveOnClose { get; set; }
 
+    public event Action<string>? CloseBlocked;
     public IReadOnlyList<OfficeSession> Sessions => _sessions;
 
     /// <summary>Screen area where slide shows run when no Program display holds them: the primary screen,
@@ -1079,7 +1075,8 @@ public sealed class OfficeSessionManager
             && s.Status is not (OfficeSessionStatus.Closed or OfficeSessionStatus.Failed));
         if (existing != null)
         {
-            existing.References++;
+            if (existing.RetainedAfterClose) existing.RetainedAfterClose = false;
+            else existing.References++;
             return existing;
         }
         var session = create();
@@ -1111,6 +1108,7 @@ public sealed class OfficeSessionManager
         // ever holds unreferenced sessions, so releasing one ends the park either way. The park
         // snapshot is kept so an aborted close (DEV-06: the operator dismissed the save decision)
         // can put the park back exactly as it was.
+        if (session.References <= 0) return Task.CompletedTask;
         bool wasParked = ReferenceEquals(session, _parked);
         long parkedLength = _parkedLength, parkedTicks = _parkedLastWriteTicks;
         if (wasParked)
@@ -1131,68 +1129,71 @@ public sealed class OfficeSessionManager
 
     private async Task<bool> CloseAsync(OfficeSession session, bool wasParked, long parkedLength, long parkedTicks)
     {
-        bool save = false;
-        if (session.Status is not (OfficeSessionStatus.Failed or OfficeSessionStatus.Closed) && ConfirmSaveOnClose != null)
+        // All manager bookkeeping stays on the caller's UI context. Only the COM
+        // operations switch to the session dispatcher.
+        bool KeepOpen(string? reason)
         {
-            bool dirty = false;
-            try { dirty = await session.IsDirtyAsync().ConfigureAwait(true); } catch (Exception) { }
-            if (dirty)
+            if (!_sessions.Contains(session)) _sessions.Add(session);
+            session.References = 1;
+            session.RetainedAfterClose = true;
+            if (wasParked && _parked == null && session is SlideShowSession parked)
             {
-                bool? answer;
-                try { answer = await ConfirmSaveOnClose(session).ConfigureAwait(true); }
-                catch (Exception) { answer = false; }
-                if (answer == null)
-                {
-                    // DEV-06: dismissed without choosing — abort the close. ReleaseAsync already
-                    // dropped the session from _sessions and its reference, so put both back: the
-                    // document stays open (in its editor window) with its edits intact, and a later
-                    // close — at exit, at the latest — asks again. Nothing is discarded, nothing
-                    // is switched away on the operator's behalf. A parked session goes back in the
-                    // park slot when nothing else took it meanwhile (a newer show parked while the
-                    // decision was pending keeps the slot); otherwise it stays a plain open session.
-                    if (!_sessions.Contains(session)) _sessions.Add(session);
-                    session.References = 1;
-                    if (wasParked && _parked == null && session is SlideShowSession parked)
-                    {
-                        _parked = parked;
-                        _parkedLength = parkedLength;
-                        _parkedLastWriteTicks = parkedTicks;
-                    }
-                    return false;
-                }
-                save = answer == true;
+                _parked = parked;
+                session.RetainedAfterClose = false;
+                _parkedLength = parkedLength;
+                _parkedLastWriteTicks = parkedTicks;
             }
+            if (reason != null)
+            {
+                _log.LogEvent("close_blocked", session.SourcePath, session.SuiteName, session.Version, reason);
+                CloseBlocked?.Invoke($"“{Path.GetFileName(session.SourcePath)}”未关闭。{reason}");
+            }
+            return false;
         }
-        await session.CloseAsync(save).ConfigureAwait(false);
+
+        try
+        {
+            bool? dirty = await session.ReadDirtyAsync();
+            if (dirty == null) return KeepOpen("无法确认保存状态，请在编辑器中保存后重试。");
+            bool? decision = null;
+            if (dirty.Value)
+            {
+                if (ConfirmSaveOnClose == null) return KeepOpen("请先保存修改。");
+                decision = await ConfirmSaveOnClose(session);
+                if (decision == null) return KeepOpen(null);
+            }
+            await session.CloseAsync(saveChanges: decision == true, discardChanges: decision == false);
+        }
+        catch (Exception ex)
+        {
+            return KeepOpen($"请检查编辑器并重试。{ex.Message}");
+        }
         if (session is SlideShowSession show) show.DeleteImages();
         return true;
     }
 
-    /// <summary>Closes every session (including ones already closing) — application exit. Unsaved edits
-    /// are discarded only when no confirm callback is set. A dismissed save decision (DEV-06) aborts
-    /// that session's close and returns it to <see cref="_sessions"/>, so the next round asks again
-    /// instead of the exit silently leaving the document open; rounds stop when nothing remains.</summary>
-    public async Task CloseAllAsync()
+    // Wait for releases already in progress, even if they removed the last session
+    // from the active list. A deferred close is a veto, not a reason to prompt in a loop.
+    public async Task<bool> CloseAllAsync()
     {
-        while (true)
+        var sessions = _sessions.ToArray();
+        Task[] pending;
+        lock (_closing) pending = _closing.ToArray();
+        var releases = new List<Task>(pending);
+        foreach (var session in sessions)
         {
-            var sessions = _sessions.ToList();
-            if (sessions.Count == 0) return;
-            foreach (var session in sessions)
-            {
-                session.References = 1;
-                _ = ReleaseAsync(session);
-            }
-            Task[] pending;
-            lock (_closing) pending = _closing.ToArray();
-            if (pending.Length == 0) return;
-            await Task.WhenAll(pending).ConfigureAwait(false);
+            if (ReferenceEquals(_prewarmedShow, session)) _prewarmedShow = null;
+            _prewarmedDocuments.RemoveAll(held => ReferenceEquals(held.Session, session));
+            session.References = 1;
+            releases.Add(ReleaseAsync(session));
         }
+        await Task.WhenAll(releases);
+        lock (_closing) return _sessions.Count == 0 && _closing.All(task => task.IsCompleted);
     }
 
     /// <summary>Waits on the UI thread (pumping messages, so save prompts still work) until every
     /// session has closed or <paramref name="timeout"/> passes.</summary>
-    public void CloseAllAndWait(TimeSpan timeout)
+    public bool CloseAllAndWait(TimeSpan timeout)
     {
         var all = CloseAllAsync();
         var deadline = System.Diagnostics.Stopwatch.StartNew();
@@ -1201,6 +1202,7 @@ public sealed class OfficeSessionManager
             Application.DoEvents();
             Thread.Sleep(15);
         }
+        return all.IsCompletedSuccessfully && all.Result;
     }
 }
 

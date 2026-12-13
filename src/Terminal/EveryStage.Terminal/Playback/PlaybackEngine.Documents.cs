@@ -1146,8 +1146,8 @@ public sealed partial class PlaybackEngine
     }
 
     /// <summary>"重新载入放映" after editing; <paramref name="save"/> saves the edits first.</summary>
-    public Task<bool> ReloadPresentationAsync(bool save) => _officeSession is SlideShowSession show
-        ? RunDocumentCommandAsync(() => { _userEndedShow = false; return show.ReloadAsync(save); }, "重新载入放映")
+    public Task<bool> ReloadPresentationAsync(bool save, bool discard = false) => _officeSession is SlideShowSession show
+        ? RunDocumentCommandAsync(() => { _userEndedShow = false; return show.ReloadAsync(save, discard); }, "重新载入放映")
         : Task.FromResult(false);
 
     public Task<bool> ReconnectDocumentAsync() => _officeSession is WriterSession writer

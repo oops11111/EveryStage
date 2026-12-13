@@ -307,7 +307,8 @@ public sealed class MainWindow : GradientForm
         // Closing a Word document or presentation with unsaved edits asks here — never a WPS/Word dialog.
         // DEV-06: a sticky notice with 保存 / 丢弃, never a modal — the close waits for the answer,
         // and dismissing without choosing aborts the close (the manager keeps the session open).
-        OfficeSessionManager.Shared.ConfirmSaveOnClose = session => AskSaveBeforeCloseAsync(session);
+        OfficeSessionManager.Shared.ConfirmSaveOnClose = AskSaveBeforeCloseAsync;
+        OfficeSessionManager.Shared.CloseBlocked += OnDocumentCloseBlocked;
 
         // One shared instance rather than a separate `new FileOperationLogger()` per panel: both
         // panels' loggers ultimately append to the same physical file
@@ -1106,6 +1107,10 @@ public sealed class MainWindow : GradientForm
     /// <summary>急停 from outside the window (HTTP 外控): the same as 「■ 停止输出」.</summary>
     internal void EmergencyStop() => StopProgramOutput();
 
+    internal void StopForExit() => StopProgramOutput();
+
+    private void OnDocumentCloseBlocked(string message) => ShowToast(message, ToastSeverity.Critical);
+
     /// <summary>DEV-18: FTB — the single choke point (title-bar 黑场 button, Ctrl+B, and the global
     /// black-screen hotkey when enabled in settings). Only while local media is on air: a device
     /// cast owns the program picture, and with nothing on air there is nothing to black out.
@@ -1420,6 +1425,8 @@ public sealed class MainWindow : GradientForm
             _stateMachine.StateChanged -= OnStateChanged;
             _settingsStore.SettingsChanged -= OnSettingsChanged;
             _settingsStore.AudioOutputFallback -= OnAudioOutputFallback;
+            OfficeSessionManager.Shared.CloseBlocked -= OnDocumentCloseBlocked;
+            OfficeSessionManager.Shared.ConfirmSaveOnClose = null;
             _ftbController.Changed -= UpdateStatusLabel;
             _ftbController.Dispose();
             _music.Changed -= OnMusicChanged;

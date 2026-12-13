@@ -427,7 +427,15 @@ internal sealed class DocumentControlBar : Panel
         _reloadDecisionPending = true;
         try
         {
-            bool dirty = await show.EditorIsDirtyAsync();
+            bool? dirtyState = await show.ReadDirtyAsync();
+            if (!ReferenceEquals(show, SlideShow)) return;
+            if (dirtyState == null)
+            {
+                MessageBox.Show(FindForm(), "无法读取保存状态，请在编辑器中保存后重试。", "重新载入放映",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            bool dirty = dirtyState.Value;
             bool save = false;
             if (dirty)
             {
@@ -443,7 +451,8 @@ internal sealed class DocumentControlBar : Panel
                     ["继续", "取消"], MessageBoxButtons.OKCancel);
                 if (choice != 0) return;
             }
-            RunAsync(Target!.ReloadPresentationAsync(save));
+            if (ReferenceEquals(show, SlideShow))
+                RunAsync(Target!.ReloadPresentationAsync(save, discard: dirty && !save));
         }
         finally { _reloadDecisionPending = false; }
     }

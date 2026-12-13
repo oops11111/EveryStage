@@ -730,8 +730,35 @@ internal sealed class TerminalApplicationContext : ApplicationContext
             : null,
     };
 
-    private void OnExitRequested()
+    private bool _exitPending;
+
+    private async void OnExitRequested()
     {
+        if (_exitPending) return;
+        _exitPending = true;
+        try
+        {
+            var sessions = OfficeSessionManager.Shared;
+            if (sessions.Sessions.Count != 0) ActivateMainWindow();
+            _mainWindow.StopForExit();
+            // Keep the tray, editor prompts and UI dispatcher alive until every decision
+            // has completed. A veto or timeout leaves the application usable for retry.
+            if (!await sessions.CloseAllAsync().WaitAsync(TimeSpan.FromSeconds(30))
+                || _stateMachine.State != OutputState.Idle || sessions.Sessions.Count != 0)
+            {
+                ActivateMainWindow();
+                _mainWindow.ShowToast("退出已取消。请确认文档已保存并停止播放后重试。", ToastSeverity.Warning);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            _crashLogger.LogUnhandledException("Office.CloseAll", ex);
+            ActivateMainWindow();
+            _mainWindow.ShowToast("未完成文档关闭，已取消退出。请检查编辑器和保存提示。", ToastSeverity.Critical);
+            return;
+        }
+        finally { _exitPending = false; }
         _httpControl?.Dispose();
         VideoSurface.DeviceRemoved -= OnGpuDeviceRemoved;
         _repository.Save(_store);
@@ -750,9 +777,6 @@ internal sealed class TerminalApplicationContext : ApplicationContext
         _deviceCastController?.Dispose();
         _transitions?.Dispose();
         _playback?.Dispose();
-        // Close every WPS/Office document and slide show (asking about unsaved edits) and wait for the
-        // applications to quit, so no WINWORD/POWERPNT/wps process outlives EveryStage.
-        EveryStage.Terminal.Documents.OfficeSessionManager.Shared.CloseAllAndWait(TimeSpan.FromSeconds(30));
         // _videoSurface after _playback/_deviceCastController, never before — both present through it and
         // must be torn down first (see VideoSurface's doc comment).
         _videoSurface?.Dispose();
