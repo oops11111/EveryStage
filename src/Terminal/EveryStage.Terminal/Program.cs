@@ -739,7 +739,7 @@ internal sealed class TerminalApplicationContext : ApplicationContext
         try
         {
             var sessions = OfficeSessionManager.Shared;
-            if (sessions.Sessions.Count != 0) ActivateMainWindow();
+            if (sessions.Sessions.Count != 0 || sessions.HasPendingClose) ActivateMainWindow();
             _mainWindow.StopForExit();
             // Keep the tray, editor prompts and UI dispatcher alive until every decision
             // has completed. A veto or timeout leaves the application usable for retry.

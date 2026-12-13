@@ -291,7 +291,7 @@ public sealed class SettingsPanel : UserControl
         passthrough.AddRow("启用直通模式", "打开后，设为「本地直通」的演示文稿由 WPS/PowerPoint 直接在扩展屏上放映，终端机不采集画面，放映窗口本身就是大屏画面。关闭后，直通条目改走原生放映（画面经终端机采集），并提示", null, null, _passthroughEnabled);
         passthrough.AddRow("直通套件首选", "直通以演讲者视图为中心：优先用所选套件打开并放映；所选套件不可用时用另一套件", null, null, _passthroughSuite);
         passthrough.AddRow("预热：打开全部文档", "活动切换后，后台打开本活动里所有直通条目的文档（只打开、不放映），Take 时直接起映；打开失败不影响播出，Take 时现开", null, null, _passthroughPreheatDocuments);
-        passthrough.AddRow("预热：下一份放映", "当前条目播出时，后台把下一份直通条目的放映也起好（只预热一份），Take 时直接亮屏；预热失败不影响播出", null, null, _passthroughPreheatNextShow);
+        passthrough.AddRow("预热：下一份文稿", "顺序播放时优先打开下一份直通文稿。上屏时才启动放映，避免提前播放声音或自动翻页", null, null, _passthroughPreheatNextShow);
         passthrough.AddNote("回退链：直通失败 → 原生放映 → 静态幻灯片，每步都提示。直通下翻页在演讲者视图里，终端机不遥控；内嵌音频淡出做不到（黑场只盖画面，声音照常）。");
 
         // --- 网络与设备 ---
@@ -504,7 +504,7 @@ public sealed class SettingsPanel : UserControl
         _passthroughEnabled.CheckedChanged += (_, _) => Commit(s => s.PassthroughEnabled = _passthroughEnabled.Checked, "直通模式");
         _passthroughSuite.SelectedIndexChanged += (_, _) => Commit(s => s.PassthroughSuite = (PassthroughSuitePreference)_passthroughSuite.SelectedIndex, "直通套件首选");
         _passthroughPreheatDocuments.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatDocuments = _passthroughPreheatDocuments.Checked, "直通预热文档");
-        _passthroughPreheatNextShow.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatNextShow = _passthroughPreheatNextShow.Checked, "直通预热下一份放映");
+        _passthroughPreheatNextShow.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatNextShow = _passthroughPreheatNextShow.Checked, "直通预热下一份文稿");
     }
 
     private void CommitStayDuration()

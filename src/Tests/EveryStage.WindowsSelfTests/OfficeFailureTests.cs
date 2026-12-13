@@ -1,6 +1,11 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using EveryStage.Terminal.Documents;
+using EveryStage.Terminal.ContentEngine;
+using EveryStage.Terminal.Data;
+using EveryStage.Terminal.Display;
+using EveryStage.Terminal.Playback;
+using EveryStage.Terminal.StateMachine;
 
 // In-memory substitutes only. Never call Start, EnsureOpenAsync or any display API.
 // The dynamic Office binder in Terminal needs public types and members.
@@ -46,6 +51,8 @@ public static class OfficeFailureTests
         public WindowStub View => this;
         public int CurrentShowPosition => 4;
         public bool Busy = true;
+        public int Exits;
+        public void Exit() => Exits++;
         public int State => Busy ? throw new COMException("busy", unchecked((int)0x8001010A)) : 1;
     }
 
@@ -144,5 +151,72 @@ public static class OfficeFailureTests
         Check(show.Status == OfficeSessionStatus.Ended, "A confirmed end was ignored");
         await shows.ReleaseAsync(show);
         Console.WriteLine("PASS: Office save, discard, retry, ownership, pending shutdown and transient show polling");
+        await DirectLifecycleAsync();
+    }
+
+    private sealed class MemoryOutput : IPlaybackOutput
+    {
+        public ContentSurface ContentSurface { get; } = new();
+        public Rectangle? OutputScreenBounds => null;
+        public int ImageRequests;
+        public void ShowImageSurface() => ImageRequests++;
+        public void ShowVideoSurface() => throw new InvalidOperationException("Unexpected video surface");
+        public void Post(Action action) => action();
+    }
+
+    private static async Task DirectLifecycleAsync()
+    {
+        var sessions = Manager();
+        string root = Directory.CreateTempSubdirectory("EveryStage-DirectTests-").FullName;
+        string path = Path.Combine(root, "simulated.pptx");
+        File.WriteAllText(path, "synthetic file identity only");
+        SlideShowSession Acquire(int slide) => sessions.AcquireSlideShow(path, OfficeSuite.MicrosoftOffice,
+            slide, 8, false, false, Rectangle.Empty, true);
+        var prepared = Acquire(1);
+        await (Task)typeof(SlideShowSession).GetMethod("AfterOpenAsync", Instance)!
+            .Invoke(prepared, [new DocumentPlaybackSettings()])!;
+        Check(prepared.ShowDeferred && !prepared.ShowRunning, "Preheat started a live show");
+        sessions.HoldPrewarmedDocument(prepared, nextOnly: true);
+        sessions.ReleasePrewarmedDocuments(nextOnly: false);
+        var taken = Acquire(4);
+        Check(ReferenceEquals(taken, prepared) && taken.InitialSlide == 4 && taken.References == 1,
+            "Next-only preheat lost its document or retained the preheat page");
+        var window = new WindowStub { Busy = false };
+        Set(Controller(taken), "_showWindow", window);
+        Set(taken, "<ShowRunning>k__BackingField", true);
+        sessions.ParkSession(taken);
+        Check(sessions.Sessions.Count == 0 && await sessions.CloseAllAsync() && window.Exits == 1,
+            "Direct show was parked with the timeline still running");
+
+        Check(OfficeApplicationController.UniqueWindow([]) == IntPtr.Zero
+            && OfficeApplicationController.UniqueWindow([1, 2]) == IntPtr.Zero
+            && OfficeApplicationController.UniqueWindow([3]) == 3, "Ambiguous audience window accepted");
+
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            // No window, video device, renderer or output connection. Inject the final
+            // notification rather than starting playback or issuing a real Take.
+            var output = new MemoryOutput();
+            using var surface = output.ContentSurface;
+            using var program = new PlaybackEngine(PlaybackChannel.Program, output, null,
+                new SettingsStore(Path.Combine(root, "settings.json")), new ScenarioStore(),
+                new OutputStateMachine(), root) { OfficeSessions = sessions };
+            var ended = Acquire(1);
+            typeof(OfficeSession).GetMethod("SetStatus", Instance)!.Invoke(ended, [OfficeSessionStatus.Ended, null]);
+            Set(program, "_currentFile", new MediaFile { SourcePath = path, Kind = MediaKind.Document,
+                OnCompletion = CompletionAction.BlackScreen });
+            Set(program, "_officeSession", ended);
+            Set(program, "<IsPassthroughHandoff>k__BackingField", true);
+            Set(program, "<State>k__BackingField", PlaybackChannelState.Playing);
+            int handoffs = 0;
+            program.PassthroughHandoffChanged += () => handoffs++;
+            typeof(PlaybackEngine).GetMethod("OnOfficeSessionChanged", Instance)!.Invoke(program, null);
+            Check(!program.IsPassthroughHandoff && handoffs == 1 && program.OfficeSession == null
+                && output.ImageRequests > 0 && program.IsCompleted, "Ended show left the output hidden");
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        Check(await sessions.CloseAllAsync(), "Direct lifecycle left an open session");
+        Console.WriteLine("PASS: document-only preheat, direct exit, window ambiguity and end-of-show handoff");
     }
 }

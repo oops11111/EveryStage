@@ -431,8 +431,8 @@ internal sealed class DocumentControlBar : Panel
             if (!ReferenceEquals(show, SlideShow)) return;
             if (dirtyState == null)
             {
-                MessageBox.Show(FindForm(), "无法读取保存状态，请在编辑器中保存后重试。", "重新载入放映",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                await AskReloadChoiceAsync("无法读取保存状态，请在编辑器中保存后重试。",
+                    ["知道了"], MessageBoxButtons.OK);
                 return;
             }
             bool dirty = dirtyState.Value;

@@ -462,6 +462,7 @@ public sealed partial class PlaybackEngine : IDisposable
         _output.ShowImageSurface();
         _output.ContentSurface.SetFrame(null);
         ReleaseDocumentNow();
+        _lastDirectPage = null;
         LastError = null;
         SetState(PlaybackChannelState.Idle);
         RaiseDocumentChanged();
@@ -797,7 +798,7 @@ public sealed partial class PlaybackEngine : IDisposable
 
         FileStarted?.Invoke(file);
         PrefetchNext();
-        PrewarmNextPassthroughShow();
+        PrewarmNextPassthroughDocument();
         return true;
     }
 

@@ -148,8 +148,8 @@ public sealed class AppSettings
     /// (document-level, all of them). A failed file never blocks the others or playback.</summary>
     public bool PassthroughPreheatDocuments { get; set; } = true;
 
-    /// <summary>Preheat: start the next passthrough item's show, parked, so its Take only has to
-    /// light it. One slot only — a single instance running several shows is unverified.</summary>
+    /// <summary>Prioritise opening the next direct deck without starting playback.
+    /// Keep the persisted key for compatibility with existing settings.</summary>
     public bool PassthroughPreheatNextShow { get; set; } = true;
 
     /// <summary>The 黑场 (FTB) key works globally (like the global 急停 key), so it still blacks

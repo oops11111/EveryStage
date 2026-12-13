@@ -108,10 +108,8 @@ public sealed partial class PlaybackEngine
     private readonly List<Action> _retiring = new();
     private PdfViewportState? _pendingPdfState;
     private int? _pendingSlide;
-    /// <summary>Whether the Take in flight restarts the content (<see cref="Snapshot.FromStart"/>):
-    /// only a passthrough show reads it — an adopted running show navigates to the start slide
-    /// for a from-start Take and keeps the presenter view's page for a from-current one. True
-    /// unless a snapshot Take says otherwise; reset by <see cref="PlaybackEngine.RequestPlay(Snapshot, PlaybackTrigger)"/>.</summary>
+    // Keep a page number, never a playing presentation, after switching sources.
+    private (string Path, int Slide, long Length, long Modified)? _lastDirectPage;
     private bool _pendingFromStart = true;
     private volatile int _prewarmVersion;
     private Activity? _prewarmActivity;
@@ -381,8 +379,8 @@ public sealed partial class PlaybackEngine
     private void OnPrewarmSettingsChanged(AppSettings app)
     {
         if (Channel != PlaybackChannel.Program) return;
-        if (!ShouldPrewarmNextShow(app)) OfficeSessions.ReleasePrewarmedShow();
-        if (!ShouldPrewarmDocuments(app)) OfficeSessions.ReleasePrewarmedDocuments();
+        if (!ShouldPrewarmNextShow(app)) OfficeSessions.ReleasePrewarmedDocuments(nextOnly: true);
+        if (!ShouldPrewarmDocuments(app)) OfficeSessions.ReleasePrewarmedDocuments(nextOnly: false);
     }
 
     private void CancelActivityPrewarm()
@@ -391,7 +389,6 @@ public sealed partial class PlaybackEngine
         _prewarmActivity = null;
         PassthroughTakePending = false;
         if (Channel != PlaybackChannel.Program) return;
-        OfficeSessions.ReleasePrewarmedShow();
         OfficeSessions.ReleasePrewarmedDocuments();
     }
 
@@ -464,15 +461,18 @@ public sealed partial class PlaybackEngine
         _ = WithDocumentUiContext(() => PrewarmActivityPassthroughDocumentsAsync(targets, version));
     }
 
-    private async Task PrewarmActivityPassthroughDocumentsAsync(MediaFile[] targets, int version)
+    private async Task PrewarmActivityPassthroughDocumentsAsync(MediaFile[] targets, int version, int? nextLoad = null)
     {
+        bool Current(MediaFile file) => version == _prewarmVersion && (nextLoad.HasValue
+            ? nextLoad == _contentLoadVersion && ShouldPrewarmNextShow(_settingsStore.Current)
+                && IsStillNextPassthrough(file)
+            : ShouldPrewarmDocuments(_settingsStore.Current));
         foreach (var file in targets)
         {
-            if (version != _prewarmVersion) return;
+            if (!Current(file)) return;
             try
             {
                 var app = _settingsStore.Current;
-                if (!ShouldPrewarmDocuments(app)) return;
                 if (OfficeSessions.Sessions.OfType<SlideShowSession>().Any(show =>
                     string.Equals(show.SourcePath, file.SourcePath, StringComparison.OrdinalIgnoreCase))) continue;
                 var suite = OfficeInstallation.PickPassthroughSuite(app.PassthroughSuite);
@@ -489,12 +489,12 @@ public sealed partial class PlaybackEngine
                     _ = OfficeSessions.ReleaseAsync(session);
                     continue;
                 }
-                if (version != _prewarmVersion || !ShouldPrewarmDocuments(_settingsStore.Current))
+                if (!Current(file))
                 {
                     _ = OfficeSessions.ReleaseAsync(session);
                     return;
                 }
-                OfficeSessions.HoldPrewarmedDocument(session);
+                OfficeSessions.HoldPrewarmedDocument(session, nextOnly: nextLoad.HasValue && !ShouldPrewarmDocuments(_settingsStore.Current));
             }
             catch (Exception ex)
             {
@@ -503,14 +503,13 @@ public sealed partial class PlaybackEngine
         }
     }
 
-    /// <summary>Preheats the next passthrough show (one slot): the next playable passthrough
-    /// item's show is started parked, so Taking it only has to verify and light it. Only the
-    /// Program channel preheats shows — the Preview channel never runs one. A failure only
-    /// costs a cold open; it never blocks playback. Background-audio items are skipped without
-    /// starting their audio: the scan's callback is a no-op here.</summary>
-    private void PrewarmNextPassthroughShow()
+    // Priority pre-open only. SlideShowSettings.Run can start sound, timed slides
+    // and a foreground presenter window before placement. Only a real Take calls it.
+    private void PrewarmNextPassthroughDocument()
     {
-        if (Channel != PlaybackChannel.Program || _currentActivity == null || _currentFile == null
+        if (Channel != PlaybackChannel.Program) return;
+        OfficeSessions.ReleasePrewarmedDocuments(nextOnly: true);
+        if (_currentActivity == null || _currentFile == null
             || EffectivePlayMode(_currentFile) != PlayMode.SequentialAuto) return;
         var app = _settingsStore.Current;
         if (!ShouldPrewarmNextShow(app)) return;
@@ -520,45 +519,8 @@ public sealed partial class PlaybackEngine
         var nextFile = _currentActivity.Files[next];
         if (nextFile.Kind != MediaKind.Document || DocumentFormats.Of(nextFile.SourcePath) != DocumentFormat.Presentation
             || nextFile.Document?.PresentationMode != PresentationMode.Passthrough) return;
-        var suite = OfficeInstallation.PickPassthroughSuite(app.PassthroughSuite);
-        if (suite == null) return;
         if (string.Equals(nextFile.SourcePath, _currentFile.SourcePath, StringComparison.OrdinalIgnoreCase)) return;
-        _ = WithDocumentUiContext(() => PrewarmNextPassthroughShowAsync(nextFile, suite.Value));
-    }
-
-    private async Task PrewarmNextPassthroughShowAsync(MediaFile nextFile, OfficeSuite suite)
-    {
-        int version = _contentLoadVersion;
-        bool Current() => version == _contentLoadVersion && ShouldPrewarmNextShow(_settingsStore.Current)
-            && IsStillNextPassthrough(nextFile);
-        var settings = nextFile.Document ?? new DocumentPlaybackSettings();
-        SlideShowSession session;
-        try
-        {
-            session = OfficeSessions.AcquireSlideShow(nextFile.SourcePath, suite, Math.Max(1, settings.StartPage),
-                settings.EndPage, settings.Loop, forProgram: false, programBounds: OfficeSessionManager.ParkingBounds, directToScreen: true);
-        }
-        catch (Exception ex)
-        {
-            DocLog.LogEvent("passthrough_prewarm_failed", nextFile.SourcePath, suite == OfficeSuite.Wps ? "WPS" : "Microsoft Office", detail: ex.Message);
-            return;
-        }
-        session.AdoptedFromPark = false;
-        session.TransitionPolicy = (false, true, true);
-        try
-        {
-            if (await session.EnsureDirectShowAsync(settings, OfficeSessionManager.ParkingBounds, Current)
-                && session.HasLiveDirectWindow)
-            {
-                OfficeSessions.PrewarmShow(session);
-                return;
-            }
-        }
-        catch (Exception ex)
-        {
-            DocLog.LogEvent("passthrough_prewarm_failed", nextFile.SourcePath, suite == OfficeSuite.Wps ? "WPS" : "Microsoft Office", detail: ex.Message);
-        }
-        _ = OfficeSessions.ReleaseAsync(session);
+        _ = WithDocumentUiContext(() => PrewarmActivityPassthroughDocumentsAsync([nextFile], _prewarmVersion, _contentLoadVersion));
     }
 
     private bool IsStillNextPassthrough(MediaFile nextFile)
@@ -726,9 +688,8 @@ public sealed partial class PlaybackEngine
     /// <summary>Passthrough: the same deck as <see cref="PlayNativeShowAsync"/>, except the show
     /// window itself is the picture — no capture, no transition strip, no software transitions.
     /// The deck's own transitions render as authored; paging is driven in the presenter's own
-    /// view, never by the Terminal. A show adopted from a held slot (parked or preheated) is
-    /// verified alive and navigated to the requested slide only for a from-start Take: a
-    /// from-current Take keeps the page the presenter view is on. Any failure falls back to the
+    /// view, never by the Terminal. A current-position Take can resume a remembered
+    /// page of an unchanged document. Any failure falls back to the
     /// captured native show (which itself falls back to static slides), with the reason on
     /// screen; the saved PresentationMode is never rewritten.</summary>
     private async Task PlayPassthroughAsync(MediaFile file, OfficeSuite suite, DocumentPlaybackSettings settings, int startSlide)
@@ -743,6 +704,11 @@ public sealed partial class PlaybackEngine
                 "直通需要扩展屏，已改为静态幻灯片（不含动画、转场和嵌入媒体）");
             return;
         }
+        if (!_pendingFromStart && _pendingSlide == null && _lastDirectPage is { } last
+            && string.Equals(last.Path, file.SourcePath, StringComparison.OrdinalIgnoreCase)
+            && OfficeSessionManager.FileIdentityMatches(file.SourcePath, last.Length, last.Modified)
+            && last.Slide >= startSlide && last.Slide <= (settings.EndPage ?? int.MaxValue))
+            startSlide = last.Slide;
         var session = OfficeSessions.AcquireSlideShow(file.SourcePath, suite, startSlide, settings.EndPage, settings.Loop,
             forProgram: false, programBounds: bounds.Value, directToScreen: true);
         // A passthrough show keeps the deck's own transitions: nothing is stripped and no
@@ -782,7 +748,7 @@ public sealed partial class PlaybackEngine
         finally
         {
             EndOpenProgress(session, version);
-            if (!attached) _ = OfficeSessions.ReleaseAsync(session);
+            if (!attached) await OfficeSessions.ReleaseAsync(session);
         }
         if (fallback != null)
         {
@@ -900,6 +866,9 @@ public sealed partial class PlaybackEngine
                 // The last reference parks the running show instead of closing it, so the next Take
                 // reuses it; a shared show is only unbound (ParkSession releases instead when the
                 // show is not parkable). Other channels and editors close as before.
+                if (show.DirectToScreen && show.Position.Slide > 0
+                    && OfficeSessionManager.TrySnapshotFile(show.SourcePath, out long size, out long modified))
+                    _lastDirectPage = (show.SourcePath, show.Position.Slide, size, modified);
                 if (session.References > 1) { OfficeSessions.UnbindProgram(show); _ = OfficeSessions.ReleaseAsync(session); }
                 else OfficeSessions.ParkSession(show);
             }
@@ -995,8 +964,24 @@ public sealed partial class PlaybackEngine
             }
             if (session is SlideShowSession show)
             {
-                if (show.Status == OfficeSessionStatus.Ended && !_userEndedShow && State == PlaybackChannelState.Playing && Channel == PlaybackChannel.Program)
-                    HandleCompletion(_currentFile);
+                if (show.Status == OfficeSessionStatus.Ended && Channel == PlaybackChannel.Program)
+                {
+                    if (IsPassthroughHandoff)
+                    {
+                        // A direct show has no retained frame. Acquire the output with
+                        // a black surface before applying the configured completion action.
+                        _output.ShowImageSurface();
+                        _output.ContentSurface.SetFrame(null);
+                        SetPassthroughHandoff(false);
+                        DetachOfficeSession(release: true);
+                        if (_userEndedShow || State == PlaybackChannelState.Paused)
+                        {
+                            IsCompleted = IsPaused = true;
+                            SetState(PlaybackChannelState.Paused);
+                        }
+                    }
+                    if (!_userEndedShow && State == PlaybackChannelState.Playing) HandleCompletion(_currentFile);
+                }
                 if (_presenter != null && show.Position.Slide != _lastPresenterSlide) _ = RefreshPresenterAsync();
             }
             RaiseDocumentChanged();

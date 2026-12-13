@@ -382,15 +382,12 @@ public sealed class SlideShowSession : OfficeSession
     /// direct show adopted for a captured play is refused for the same reason.</summary>
     public bool DirectToScreen { get; set; }
 
-    // All direct shows have a separate open and start phase. Only the Take or next-show
-    // preheat starts one. Document-only preheat stops after EnsureOpenAsync.
+    // Preheat opens the document only. Only a Take starts a direct show.
     private readonly DeferredShowStart _directStart = new();
     internal bool ShowDeferred => DirectToScreen && Status == OfficeSessionStatus.Ready && !_directStart.Started;
     internal bool CanConfigureDirectShow => DirectToScreen && !_directStart.Started;
 
-    /// <summary>Whether the show window currently belongs on the Program display (set by the
-    /// manager when it binds/unbinds the show): direct placement only applies there — a parked
-    /// direct show sinks behind the operator's windows like any other parked show.</summary>
+    /// <summary>Only a verified show bound to Program may be placed topmost.</summary>
     internal bool OnProgramDisplay { get; set; }
 
     /// <summary>Slides that kept their own transition (1-based); EveryStage adds none going to them.</summary>
@@ -402,8 +399,7 @@ public sealed class SlideShowSession : OfficeSession
     internal int? EndSlide { get; set; }
     internal bool Loop { get; set; }
 
-    /// <summary>True when this session was adopted from one of the manager's held slots (the parked
-    /// show or the preheated show): the show is already running, so the next play must verify it
+    /// <summary>True for an adopted parked show. The next play must verify it
     /// is alive and navigate to the requested slide instead of starting the show again. Consumed
     /// by the adopting play.</summary>
     internal bool AdoptedFromPark { get; set; }
@@ -440,7 +436,7 @@ public sealed class SlideShowSession : OfficeSession
         }, () => StartShowAsync(InitialSlide, bounds, logTiming: true));
 
     internal bool HasLiveDirectWindow => DirectToScreen && ShowRunning && Status == OfficeSessionStatus.Ready
-        && _showWindow != IntPtr.Zero && NativeMethods.IsWindow(_showWindow);
+        && Controller.IsOwnShowWindow(_showWindow);
 
     /// <summary>A preheated document adopted for a real play: the application and the document must
     /// still be alive (a dead one is never resurrected — the caller cold-starts instead). Never
@@ -523,7 +519,7 @@ public sealed class SlideShowSession : OfficeSession
     public void PlaceShow(Rectangle bounds)
     {
         _bounds = bounds;
-        if (_showWindow != IntPtr.Zero && NativeMethods.IsWindow(_showWindow)) PlaceShowWindow(_showWindow, bounds);
+        if (Controller.IsOwnShowWindow(_showWindow)) PlaceShowWindow(_showWindow, bounds);
         else if (DirectToScreen && OnProgramDisplay && ShowRunning)
             throw new OfficeOperationException(OfficeStage.GetWindow, SuiteName, Version, "直通放映窗口已经关闭");
     }
@@ -665,6 +661,7 @@ public sealed class SlideShowSession : OfficeSession
     /// editor on the operator's screen.</summary>
     public async Task EnterEditAsync()
     {
+        if (_editorOpened) return; // never replace an editor that may have unsaved edits
         _editSlide = Math.Max(1, Position.Slide);
         _editorOpened = true;
         StopCapture(keepLastFrame: true);
@@ -672,10 +669,19 @@ public sealed class SlideShowSession : OfficeSession
         SetStatus(OfficeSessionStatus.Editing, "正在编辑演示文稿（大屏保持最后画面）");
         await Dispatcher.InvokeAsync(() =>
         {
-            Controller.ExitShow();
-            if (Controller.IsDocumentOpen) Controller.CloseDocument(saveChanges: false, discardChanges: true);
-            Controller.OpenPresentation(SourcePath, withWindow: true);
-            return true;
+            try
+            {
+                Controller.ExitShow();
+                if (Controller.IsDocumentOpen) Controller.CloseDocument(saveChanges: false, discardChanges: true);
+                Controller.OpenPresentation(SourcePath, withWindow: true);
+                return true;
+            }
+            catch
+            {
+                _editorOpened = false;
+                SetStatus(OfficeSessionStatus.Disconnected, "编辑器打开失败，请重试。");
+                throw;
+            }
         }, CallTimeout).ConfigureAwait(false);
         LogEvent("edit_started", $"slide={_editSlide}");
     }
@@ -775,18 +781,11 @@ public sealed class OfficeSessionManager
     private long _parkedLength = -1;
     private long _parkedLastWriteTicks = -1;
 
-    /// <summary>The one preheated show: the next item's show, started parked (behind the operator's
-    /// windows) so its Take only has to light it. Same ownership as the park slot; adopted through
-    /// the same path, with the same identity checks.</summary>
-    private SlideShowSession? _prewarmedShow;
-    private long _prewarmedShowLength = -1;
-    private long _prewarmedShowLastWriteTicks = -1;
-
     /// <summary>Preheated documents: sessions whose document is open (and stripped, when the policy
     /// says so) but whose show has not started. One entry per file, each holding the session's
     /// single reference; adopting one moves ownership to the adopting channel without changing
     /// References. The file-identity snapshot beside each entry is checked on adopt.</summary>
-    private readonly List<(SlideShowSession Session, long Length, long LastWriteTicks)> _prewarmedDocuments = new();
+    private readonly List<(SlideShowSession Session, long Length, long LastWriteTicks, bool NextOnly)> _prewarmedDocuments = new();
 
     public OfficeSessionManager(string? logRootOverride = null) => _log = new DocumentLogger(logRootOverride);
 
@@ -802,6 +801,11 @@ public sealed class OfficeSessionManager
     public Func<OfficeSession, Task<bool?>>? ConfirmSaveOnClose { get; set; }
 
     public event Action<string>? CloseBlocked;
+
+    public bool HasPendingClose
+    {
+        get { lock (_closing) return _closing.Any(task => !task.IsCompleted); }
+    }
     public IReadOnlyList<OfficeSession> Sessions => _sessions;
 
     /// <summary>Screen area where slide shows run when no Program display holds them: the primary screen,
@@ -824,16 +828,6 @@ public sealed class OfficeSessionManager
             // before opening fresh, so two sessions never hold the same file. A parked session
             // for a different file is left alone — parking another show closes it in its turn.
             ReleaseParkedSession();
-        }
-        if (_prewarmedShow != null && string.Equals(_prewarmedShow.SourcePath, path, StringComparison.OrdinalIgnoreCase))
-        {
-            if (TryAdoptPrewarmedShow(path, suite, endSlide, loop, directToScreen) is { } adopted)
-            {
-                if (forProgram) BindProgram(adopted, programBounds);
-                else adopted.OnProgramDisplay = false;
-                return adopted;
-            }
-            ReleasePrewarmedShow();
         }
         var session = TryAdoptPrewarmedDocument(path, suite, directToScreen)
             ?? Acquire(path, DocumentFormat.Presentation, () => new SlideShowSession(path, suite, _log)
@@ -890,7 +884,7 @@ public sealed class OfficeSessionManager
     /// <summary>The file on disk still has the snapshotted size and write time — the preheated or
     /// parked content is still the file the operator is about to play. Cannot stat the file:
     /// treated as changed.</summary>
-    private static bool FileIdentityMatches(string path, long length, long lastWriteTicks)
+    internal static bool FileIdentityMatches(string path, long length, long lastWriteTicks)
     {
         try
         {
@@ -900,7 +894,7 @@ public sealed class OfficeSessionManager
         catch (Exception) { return false; }
     }
 
-    private static bool TrySnapshotFile(string path, out long length, out long lastWriteTicks)
+    internal static bool TrySnapshotFile(string path, out long length, out long lastWriteTicks)
     {
         try
         {
@@ -915,28 +909,6 @@ public sealed class OfficeSessionManager
             lastWriteTicks = -1;
             return false;
         }
-    }
-
-    /// <summary>Reuses the preheated show: same checks as the parked adopt. Ownership moves from
-    /// the slot to the caller; the caller verifies liveness and navigates before showing it.</summary>
-    private SlideShowSession? TryAdoptPrewarmedShow(string path, OfficeSuite suite, int? endSlide, bool loop, bool directToScreen)
-    {
-        var prewarmed = _prewarmedShow;
-        if (prewarmed == null) return null;
-        bool matches = string.Equals(prewarmed.SourcePath, path, StringComparison.OrdinalIgnoreCase)
-            && prewarmed.Suite == suite
-            && prewarmed.Status == OfficeSessionStatus.Ready
-            && prewarmed.ShowRunning
-            && prewarmed.ShowWindow != IntPtr.Zero && NativeMethods.IsWindow(prewarmed.ShowWindow)
-            && prewarmed.EndSlide == endSlide && prewarmed.Loop == loop
-            && prewarmed.DirectToScreen == directToScreen
-            && FileIdentityMatches(prewarmed.SourcePath, _prewarmedShowLength, _prewarmedShowLastWriteTicks);
-        if (!matches) return null;
-        _prewarmedShow = null;
-        _prewarmedShowLength = _prewarmedShowLastWriteTicks = -1;
-        prewarmed.AdoptedFromPark = true;
-        _log.LogEvent("show_adopted_prewarmed", prewarmed.SourcePath, prewarmed.SuiteName, prewarmed.Version);
-        return prewarmed;
     }
 
     /// <summary>Reuses a preheated document: the same file and suite, still Ready with its show
@@ -965,41 +937,10 @@ public sealed class OfficeSessionManager
         return held.Session;
     }
 
-    /// <summary>Holds a preheated show in the single preheat slot: at most one show is ever
-    /// preheated — parking another closes the old one first, same as the park slot. The slot
-    /// takes over the session's single reference; a session that is not Ready, not running, or
-    /// whose file cannot be snapshotted is released instead. Only ever called with a show the
-    /// caller just started parked (never a show already on Program).</summary>
-    public void PrewarmShow(SlideShowSession session)
-    {
-        if (ReferenceEquals(session, _prewarmedShow)) return;
-        if (session.References != 1 || session.Status != OfficeSessionStatus.Ready || !session.ShowRunning
-            || !TrySnapshotFile(session.SourcePath, out long length, out long ticks))
-        {
-            _ = ReleaseAsync(session);
-            return;
-        }
-        ReleasePrewarmedShow();
-        _prewarmedShow = session;
-        _prewarmedShowLength = length;
-        _prewarmedShowLastWriteTicks = ticks;
-        _log.LogEvent("show_prewarmed", session.SourcePath, session.SuiteName, session.Version);
-    }
-
-    /// <summary>Closes the preheated show, if any — the activity changed, a different show was
-    /// taken, or output stopped. Idempotent; never blocks.</summary>
-    public void ReleasePrewarmedShow()
-    {
-        var prewarmed = _prewarmedShow;
-        _prewarmedShow = null;
-        _prewarmedShowLength = _prewarmedShowLastWriteTicks = -1;
-        if (prewarmed != null) _ = ReleaseAsync(prewarmed);
-    }
-
     /// <summary>Holds a preheated document: its single reference stays with this list until a play
     /// adopts it or the activity changes. A session that is not Ready with a deferred show, or
     /// whose file cannot be snapshotted, is released instead. Holds for other files are kept.</summary>
-    public void HoldPrewarmedDocument(SlideShowSession session)
+    public void HoldPrewarmedDocument(SlideShowSession session, bool nextOnly = false)
     {
         if (_prewarmedDocuments.Any(held => ReferenceEquals(held.Session, session))) return;
         if (session.References != 1 || session.Status != OfficeSessionStatus.Ready || !session.ShowDeferred
@@ -1008,17 +949,20 @@ public sealed class OfficeSessionManager
             _ = ReleaseAsync(session);
             return;
         }
-        _prewarmedDocuments.Add((session, length, ticks));
+        _prewarmedDocuments.Add((session, length, ticks, nextOnly));
         _log.LogEvent("document_preheated", session.SourcePath, session.SuiteName, session.Version);
     }
 
     /// <summary>Closes every preheated document — the activity changed or output stopped.
     /// Idempotent; never blocks.</summary>
-    public void ReleasePrewarmedDocuments()
+    public void ReleasePrewarmedDocuments(bool? nextOnly = null)
     {
-        var held = _prewarmedDocuments.ToArray();
-        _prewarmedDocuments.Clear();
-        foreach (var entry in held) _ = ReleaseAsync(entry.Session);
+        var held = _prewarmedDocuments.Where(entry => nextOnly == null || entry.NextOnly == nextOnly).ToArray();
+        foreach (var entry in held)
+        {
+            _prewarmedDocuments.Remove(entry);
+            _ = ReleaseAsync(entry.Session);
+        }
     }
 
     /// <summary>Parks a live slide show instead of closing it: the slot takes over its last reference
@@ -1029,6 +973,14 @@ public sealed class OfficeSessionManager
     public void ParkSession(SlideShowSession session)
     {
         if (ReferenceEquals(session, _parked)) return;
+        // Moving a direct show behind another window does not stop its embedded sound
+        // or timeline. Only captured shows can use the old warm re-Take slot.
+        if (session.DirectToScreen)
+        {
+            UnbindProgram(session);
+            _ = ReleaseAsync(session);
+            return;
+        }
         if (session.References != 1 || session.Status != OfficeSessionStatus.Ready || !session.ShowRunning)
         {
             _ = ReleaseAsync(session);
@@ -1069,7 +1021,6 @@ public sealed class OfficeSessionManager
         var existing = _sessions.OfType<T>().FirstOrDefault(s => s.Format == format
             && (compatible == null || compatible(s))
             && !ReferenceEquals(s, _parked)
-            && !ReferenceEquals(s, _prewarmedShow)
             && !_prewarmedDocuments.Any(held => ReferenceEquals(held.Session, s))
             && string.Equals(s.SourcePath, path, StringComparison.OrdinalIgnoreCase)
             && s.Status is not (OfficeSessionStatus.Closed or OfficeSessionStatus.Failed));
@@ -1146,7 +1097,8 @@ public sealed class OfficeSessionManager
             if (reason != null)
             {
                 _log.LogEvent("close_blocked", session.SourcePath, session.SuiteName, session.Version, reason);
-                CloseBlocked?.Invoke($"“{Path.GetFileName(session.SourcePath)}”未关闭。{reason}");
+                try { CloseBlocked?.Invoke($"“{Path.GetFileName(session.SourcePath)}”未关闭。{reason}"); }
+                catch (Exception ex) { _log.LogFailure("关闭提示", session.SourcePath, session.SuiteName, session.Version, ex); }
             }
             return false;
         }
@@ -1182,7 +1134,6 @@ public sealed class OfficeSessionManager
         var releases = new List<Task>(pending);
         foreach (var session in sessions)
         {
-            if (ReferenceEquals(_prewarmedShow, session)) _prewarmedShow = null;
             _prewarmedDocuments.RemoveAll(held => ReferenceEquals(held.Session, session));
             session.References = 1;
             releases.Add(ReleaseAsync(session));

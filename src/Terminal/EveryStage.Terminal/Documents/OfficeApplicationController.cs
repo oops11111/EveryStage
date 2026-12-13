@@ -163,6 +163,7 @@ internal sealed class OfficeApplicationController
     // the same suite concurrently. A process-name diff alone cannot establish ownership.
     private sealed record StartedProcess(int Id, DateTime StartedUtc);
     private volatile StartedProcess? _startedProcess;
+    private uint _applicationProcess;
     private dynamic? _app;
     private dynamic? _document;
     private dynamic? _showWindow;
@@ -223,6 +224,7 @@ internal sealed class OfficeApplicationController
     public void Start()
     {
         _startedProcess = null;
+        _applicationProcess = 0;
         var preexisting = SuiteProcesses().Select(p => p.Id).ToHashSet();
         try
         {
@@ -238,6 +240,7 @@ internal sealed class OfficeApplicationController
         {
             var hwnd = new IntPtr(Convert.ToInt64((object)_app.HWND));
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            _applicationProcess = pid;
             if (pid != 0 && !preexisting.Contains((int)pid))
             {
                 using var process = Process.GetProcessById((int)pid);
@@ -479,6 +482,8 @@ internal sealed class OfficeApplicationController
     public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool directToScreen = false, bool onProgramDisplay = true)
     {
         var before = ProcessWindows();
+        _presenterWindow = IntPtr.Zero;
+        _directShow = directToScreen;
         var operatorWindow = NativeMethods.GetForegroundWindow();
         try
         {
@@ -497,23 +502,28 @@ internal sealed class OfficeApplicationController
         }
         IntPtr show = IntPtr.Zero;
         var deadline = Stopwatch.StartNew();
-        while (show == IntPtr.Zero && deadline.ElapsedMilliseconds < 8000)
+        while (show == IntPtr.Zero && deadline.ElapsedMilliseconds < (directToScreen ? 2000 : 8000))
         {
             show = ReportedShowWindow();
-            if (show == IntPtr.Zero)
+            if (show == IntPtr.Zero && !directToScreen)
             {
-                // No handle reported (WPS): the largest new window — once it has outlived a splash or
-                // temporary frame the application may create while the show starts.
-                var candidate = LargestVisible(ProcessWindows().Except(before));
+                // A captured show has presenter view disabled. Only consider a
+                // unique, stable new full-screen window of the same application.
+                var candidate = FindCaptureWindow(before);
                 if (candidate != IntPtr.Zero)
                 {
                     Thread.Sleep(300);
-                    if (NativeMethods.IsWindow(candidate) && NativeMethods.IsWindowVisible(candidate)) show = candidate;
+                    if (FindCaptureWindow(before) == candidate) show = candidate;
                 }
             }
             if (show == IntPtr.Zero) Thread.Sleep(100);
         }
-        if (show == IntPtr.Zero) throw Fail(OfficeStage.GetWindow, "放映已启动，但找不到放映窗口。");
+        if (show == IntPtr.Zero)
+        {
+            ExitShow();
+            if (operatorWindow != IntPtr.Zero) NativeMethods.SetForegroundWindow(operatorWindow);
+            throw Fail(OfficeStage.GetWindow, "无法确认观众放映窗口，已停止本次放映。");
+        }
         if (directToScreen && onProgramDisplay) PlaceShowWindowDirect(show, bounds);
         else PlaceShowWindow(show, bounds);
         // The show grabbed the foreground: hand it back to the operator (EveryStage).
@@ -524,17 +534,24 @@ internal sealed class OfficeApplicationController
         return show;
     }
 
+    private bool _directShow;
     private IntPtr _presenterWindow;
     private uint _showProcess;
 
-    // During preheat the show is parked on the operator display. Defer foreground
-    // activation (and the actual audience-display exclusion) until Program owns it.
+    internal bool IsOwnShowWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
+        NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+        return pid != 0 && pid == _showProcess;
+    }
+
+    // Do not bring the operator window forward until Program owns the show.
     internal void ActivatePresenterView(Rectangle programBounds)
     {
         var presenter = _presenterWindow;
         if (presenter == IntPtr.Zero || !NativeMethods.IsWindow(presenter)) return;
         NativeMethods.GetWindowThreadProcessId(presenter, out uint pid);
-        if (pid == _showProcess && NativeMethods.WindowRect(presenter) != programBounds)
+        if (pid == _showProcess && !NativeMethods.WindowRect(presenter).IntersectsWith(programBounds))
             NativeMethods.BringToFront(presenter);
     }
 
@@ -552,17 +569,8 @@ internal sealed class OfficeApplicationController
 
     private IntPtr FindPresenterViewWindow(HashSet<IntPtr> before, IntPtr show)
     {
-        IntPtr best = IntPtr.Zero;
-        long bestArea = 0;
-        foreach (var hwnd in NativeMethods.TopLevelWindowsOf((int)_showProcess))
-        {
-            if (hwnd == show || before.Contains(hwnd)) continue;
-            var rect = NativeMethods.WindowRect(hwnd);
-            if (rect.IsEmpty) continue;
-            long area = (long)rect.Width * rect.Height;
-            if (area > bestArea) { best = hwnd; bestArea = area; }
-        }
-        return best;
+        return UniqueWindow(NativeMethods.TopLevelWindowsOf((int)_showProcess)
+            .Where(hwnd => hwnd != show && !before.Contains(hwnd) && !NativeMethods.WindowRect(hwnd).IsEmpty));
     }
 
     /// <summary>The show window the application reports (PowerPoint's SlideShowWindow.HWND).</summary>
@@ -570,26 +578,38 @@ internal sealed class OfficeApplicationController
     {
         try
         {
-            var hwnd = new IntPtr(Convert.ToInt64(_showWindow!.HWND));
-            if (NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd)) return hwnd;
+            var hwnd = new IntPtr(Convert.ToInt64((object)_showWindow!.HWND));
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != 0 && (_applicationProcess == 0 || pid == _applicationProcess)
+                && NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd)) return hwnd;
         }
         catch (Exception) { }
         return IntPtr.Zero;
     }
 
-    private static IntPtr LargestVisible(IEnumerable<IntPtr> windows) =>
-        windows.Where(h => NativeMethods.IsWindowVisible(h))
-            .OrderByDescending(h => { var r = NativeMethods.WindowRect(h); return (long)r.Width * r.Height; })
-            .FirstOrDefault();
+    internal static IntPtr UniqueWindow(IEnumerable<IntPtr> candidates)
+    {
+        using var windows = candidates.GetEnumerator();
+        if (!windows.MoveNext()) return IntPtr.Zero;
+        var first = windows.Current;
+        return windows.MoveNext() ? IntPtr.Zero : first;
+    }
 
-    /// <summary>Finds the running show's window again after the captured one went away (the application
-    /// recreated it): the reported handle, otherwise the process window covering the show bounds.
-    /// Zero when the show is not running.</summary>
+    private IntPtr FindCaptureWindow(HashSet<IntPtr> before)
+    {
+        if (_directShow || _applicationProcess == 0) return IntPtr.Zero;
+        return UniqueWindow(NativeMethods.TopLevelWindowsOf((int)_applicationProcess)
+            .Where(hwnd => !before.Contains(hwnd)
+                && Screen.AllScreens.Any(screen => screen.Bounds == NativeMethods.WindowRect(hwnd))));
+    }
+
     public IntPtr RefindShowWindow(Rectangle bounds)
     {
         if (!ShowRunning) return IntPtr.Zero;
         var show = ReportedShowWindow();
-        return show != IntPtr.Zero ? show : LargestVisible(ProcessWindows().Where(h => NativeMethods.WindowRect(h) == bounds));
+        if (show != IntPtr.Zero || _directShow || _showProcess == 0) return show;
+        return UniqueWindow(NativeMethods.TopLevelWindowsOf((int)_showProcess)
+            .Where(hwnd => NativeMethods.WindowRect(hwnd) == bounds));
     }
 
     public static void PlaceShowWindow(IntPtr show, Rectangle bounds)
@@ -625,7 +645,13 @@ internal sealed class OfficeApplicationController
         try { _ = _showWindow.View.State; return true; }
         catch (COMException ex) when (ex.HResult is unchecked((int)0x800706BA)
             or unchecked((int)0x80010108) or unchecked((int)0x800401FD)) { return false; }
-        catch (Exception) { return null; }
+        catch (Exception)
+        {
+            if (!ApplicationAlive) return false;
+            // Some suites invalidate View instead of reporting Done. A confirmed
+            // empty collection is evidence of end, an unavailable collection is not.
+            return TryInt(() => _app!.SlideShowWindows.Count, -1) == 0 ? false : null;
+        }
     }
 
     public bool ShowRunning => ReadShowRunning() == true;
@@ -721,8 +747,7 @@ internal sealed class OfficeApplicationController
 
     public void Quit()
     {
-        // Conversion owns a hidden, read-only source. Never turn a failed editor
-        // close into an implicit discard by retrying it here.
+        // Do not turn a failed editor close into an implicit discard.
         if (_document != null) CloseDocument(saveChanges: false);
         if (_app == null) return;
         RestoreWriterOptions();
