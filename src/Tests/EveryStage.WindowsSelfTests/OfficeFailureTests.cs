@@ -71,7 +71,15 @@ public static class OfficeFailureTests
     public sealed class WindowStub
     {
         public WindowStub View => this;
-        public int CurrentShowPosition => 4;
+        public int CurrentShowPosition { get; set; } = 4;
+        public int Jumps;
+        public bool RejectJump;
+        public void GotoSlide(int slide)
+        {
+            Interlocked.Increment(ref Jumps);
+            if (RejectJump) throw new COMException("rejected");
+            CurrentShowPosition = slide;
+        }
         public bool Busy = true;
         public int Exits;
         public void Exit() => Exits++;
@@ -269,6 +277,127 @@ public static class OfficeFailureTests
         {
             typeof(PlaybackEngine).GetMethod("StopDocumentAutoTimer", Instance)!.Invoke(program, null);
             Set(program, "_pdfView", null);
+        }
+    }
+
+    internal static async Task CheckNativePreviewAsync(string root, PdfDocumentView view)
+    {
+        // A real PDF view is the static preview. Only the in-memory WindowStub ever receives GotoSlide.
+        var manager = Manager();
+        var file = new MediaFile { SourcePath = Path.Combine(root, "sync.pptx"), Kind = MediaKind.Document };
+        var show = manager.AcquireSlideShow(file.SourcePath, OfficeSuite.MicrosoftOffice, 1, null,
+            false, true, Rectangle.Empty);
+        var window = new WindowStub { Busy = false, CurrentShowPosition = 1 };
+        Set(Controller(show), "_app", new ApplicationStub());
+        Set(Controller(show), "_showWindow", window);
+        Set(show, "<ShowRunning>k__BackingField", true);
+        Set(show, "<SlideCount>k__BackingField", 5);
+        Set(show, "<Position>k__BackingField", new SlideShowPosition(1, 5, 0, 0, SlideShowScreen.Running));
+        typeof(OfficeSession).GetMethod("SetStatus", Instance)!.Invoke(show, [OfficeSessionStatus.Ready, null]);
+
+        var settings = new SettingsStore(Path.Combine(root, "sync-settings.json"));
+        var source = new MemoryOutput();
+        var target = new MemoryOutput();
+        using var previewSurface = source.ContentSurface;
+        using var programSurface = target.ContentSurface;
+        using var preview = new PlaybackEngine(PlaybackChannel.Preview, source, null, settings, new ScenarioStore(), null, root);
+        using var program = new PlaybackEngine(PlaybackChannel.Program, target, null, settings, new ScenarioStore(), new OutputStateMachine(), root);
+        foreach (var engine in new[] { preview, program })
+        {
+            Set(engine, "_currentFile", file);
+            Set(engine, "<State>k__BackingField", PlaybackChannelState.Playing);
+        }
+        Set(preview, "_documentMode", DocumentPlaybackMode.StaticSlides);
+        Set(preview, "_pdfView", view);
+        Set(program, "_documentMode", DocumentPlaybackMode.NativeShow);
+        Set(program, "_officeSession", show);
+        var sync = new DocumentProgramSync(preview, () => program);
+        void Moved(PdfViewportState state, bool user)
+        {
+            if (user) ((Action<PdfViewportState>)typeof(PlaybackEngine).GetField("PdfViewMovedByUser", Instance)!
+                .GetValue(preview)!).Invoke(state);
+        }
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        view.StateChanged += Moved;
+        static bool Until(Func<bool> ready)
+        {
+            long deadline = Environment.TickCount64 + 3000;
+            while (!ready() && Environment.TickCount64 < deadline) { Application.DoEvents(); Thread.Sleep(5); }
+            return ready();
+        }
+        try
+        {
+            sync.ToggleFreeze();
+            view.GoToPage(3);
+            sync.FollowProgramShow();
+            bool held = view.CurrentPage == 3 && window.Jumps == 0 && show.Position.Slide == 1;
+            Console.WriteLine($"Native freeze: preview={view.CurrentPage} show={show.Position.Slide} jumps={window.Jumps}");
+            Check(held, "Refresh reset the frozen preview to the on-air slide");
+            var frameField = typeof(OfficeSession).GetField("_lastFrame", Instance)!;
+            long sequence = 0;
+            void Capture()
+            {
+                var old = (SharedFrame?)frameField.GetValue(show);
+                frameField.SetValue(show, new SharedFrame(new Bitmap(8, 8), ++sequence));
+                old?.Release();
+            }
+            bool AwaitPicture(int page) => Until(() =>
+            {
+                Capture();
+                return show.Position.Slide == page && !program.DocumentFrozen && program.OfficeFrameSequence > 0;
+            });
+            Capture();
+            sync.UpdateProgram();
+            sync.UpdateProgram(); // double click while the first request is pending
+            Check(Until(() => show.Position.Slide == 3), "Update did not move the native show");
+            Check(program.DocumentFrozen, "Jump released the old capture before a fresh frame");
+            Check(AwaitPicture(3) && window.Jumps == 1, "New picture not published after page confirmation");
+            sync.SetLiveSync(false);
+            view.GoToPage(4);
+            sync.FollowProgramShow();
+            Check(view.CurrentPage == 4 && show.Position.Slide == 3, "Manual preview was overwritten");
+            long before = program.OfficeFrameSequence;
+            sync.UpdateProgram();
+            Check(Until(() =>
+            {
+                Capture();
+                return show.Position.Slide == 4 && program.OfficeFrameSequence > before;
+            }) && !sync.LiveSync, "One-shot update changed live mode or missed the new picture");
+            view.GoToPage(5);
+            sync.SetLiveSync(true);
+            Check(Until(() => { Capture(); return sync.LiveSync && show.Position.Slide == 5; }),
+                "Resuming live sync did not take the staged slide");
+            sync.ToggleFreeze();
+            view.GoToPage(2);
+            window.RejectJump = true;
+            sync.UpdateProgram();
+            Check(Until(() => program.Document?.Notice?.Contains("失败") == true) && sync.Frozen
+                && show.Position.Slide == 5, "Rejected jump released the held frame");
+            window.RejectJump = false;
+            sync.UpdateProgram();
+            Check(Until(() => show.Position.Slide == 2), "Could not retry a rejected seek");
+            // Supersede the request before a fresh capture reaches the dispatcher.
+            view.GoToPage(4);
+            Capture();
+            sync.FollowProgramShow();
+            long until = Environment.TickCount64 + 100;
+            Until(() => Environment.TickCount64 >= until);
+            Check(sync.Frozen && view.CurrentPage == 4,
+                "A superseded native seek unfroze a different preview");
+            sync.UpdateProgram();
+            Check(AwaitPicture(4), "Superseded request blocked a new update");
+            Console.WriteLine("PASS: Native PPT preview, freeze, one-shot update, live resume, rejected and superseded seeks");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+            view.StateChanged -= Moved;
+            Set(preview, "_pdfView", null);
+            Set(program, "_officeSession", null);
+            Set(Controller(show), "_showWindow", null);
+            Set(show, "<ShowRunning>k__BackingField", false);
+            await manager.ReleaseAsync(show);
         }
     }
 

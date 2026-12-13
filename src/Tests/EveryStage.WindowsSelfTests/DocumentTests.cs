@@ -46,6 +46,9 @@ internal static class DocumentTests
             Require(!view.AdvanceAutomaticPage(2, false) && view.CurrentPage == 3, "Advanced past the end page");
             Require(view.AdvanceAutomaticPage(2, true) && view.CurrentPage == 2, "Loop ignored the start page");
             OfficeFailureTests.CheckDocumentFreeze(root, view);
+            using var preview = await PdfDocumentView.OpenAsync(path, false,
+                new PdfViewportState(0, 0, PdfDisplayMode.SinglePage, PdfZoomMode.FitPage));
+            await OfficeFailureTests.CheckNativePreviewAsync(root, preview);
             using var continuous = await PdfDocumentView.OpenAsync(path, false, PdfViewportState.Start);
             continuous.SetAutomaticEndPage(2);
             continuous.ScrollByPages(10);

@@ -858,6 +858,7 @@ public sealed partial class PlaybackEngine
     {
         var session = _officeSession;
         if (session == null) return;
+        _showHold = _showHoldTransition = false;
         session.FrameAvailable -= OnOfficeFrameAvailable;
         session.Changed -= OnOfficeSessionChanged;
         _officeSession = null;
@@ -1078,23 +1079,26 @@ public sealed partial class PlaybackEngine
     // ── Operator commands ────────────────────────────────────────────────────────────────────────
 
     /// <summary>Runs a document command, turning failures into a status notice instead of an exception.</summary>
-    private Task<bool> RunDocumentCommandAsync(Func<Task> command, string what) =>
-        WithDocumentUiContext(() => RunDocumentCommandCoreAsync(command, what));
+    private Task<bool> RunDocumentCommandAsync(Func<Task> command, string what, Func<bool>? current = null) =>
+        WithDocumentUiContext(() => RunDocumentCommandCoreAsync(command, what, current));
 
-    private async Task<bool> RunDocumentCommandCoreAsync(Func<Task> command, string what)
+    private async Task<bool> RunDocumentCommandCoreAsync(Func<Task> command, string what, Func<bool>? current)
     {
         int version = _contentLoadVersion;
+        var session = _officeSession;
+        bool StillCurrent() => !_documentOutputDisposed && version == _contentLoadVersion
+            && session == _officeSession && (current?.Invoke() ?? true);
         try
         {
             await command();
-            if (_documentOutputDisposed || version != _contentLoadVersion) return false;
+            if (!StillCurrent()) return false;
             _documentNotice = null;
             RaiseDocumentChanged();
             return true;
         }
         catch (Exception ex)
         {
-            if (_documentOutputDisposed || version != _contentLoadVersion) return false;
+            if (!StillCurrent()) return false;
             if (_currentFile != null) DocLog.LogFailure(what, _currentFile.SourcePath, _officeSession?.SuiteName, _officeSession?.Version, ex);
             _documentNotice = ex is OfficeOperationException office ? $"{OfficeOperationException.StageName(office.Stage)}失败：{office.Message}" : $"{what}失败：{ex.Message}";
             RaiseDocumentChanged();
@@ -1152,6 +1156,47 @@ public sealed partial class PlaybackEngine
     public Task<bool> ReconnectDocumentAsync() => _officeSession is WriterSession writer
         ? RunDocumentCommandAsync(writer.ReconnectAsync, "重新连接")
         : _officeSession is SlideShowSession show ? RunDocumentCommandAsync(() => show.ReloadAsync(saveEdits: false), "重新连接") : Task.FromResult(false);
+
+    // The preview is a static PDF, the audience surface a capture of PowerPoint.
+    // Do not unfreeze on command dispatch: the old frame may still be the latest.
+    internal Task<bool> PreparePreviewSlideAsync(SlideShowSession show, int page, Func<bool> current) =>
+        RunDocumentCommandAsync(async () =>
+        {
+            if (!current()) return;
+            if (show.Status != OfficeSessionStatus.Ready || !show.ShowRunning || page < 1 || page > show.SlideCount)
+                throw new InvalidOperationException("放映未就绪或所选页已不可用。");
+            bool seek = show.Position.Slide != page;
+            if (seek)
+            {
+                await show.GoToSlideAsync(page);
+                if (!current()) return;
+            }
+
+            // On a jump, ignore any picture already queued when Office confirms the
+            // page. On a retry a static slide may already have a fresh capture.
+            long? confirmedSequence = seek ? null : OfficeFrameSequence;
+            long deadline = Environment.TickCount64 + (long)ShowHoldLimit.TotalMilliseconds;
+            while (current())
+            {
+                if (show.Status != OfficeSessionStatus.Ready || !show.ShowRunning)
+                    throw new InvalidOperationException("放映已中断。");
+                if (show.Position.Slide == page)
+                {
+                    var frame = show.AcquireLatestFrame();
+                    confirmedSequence ??= frame?.Sequence ?? -1;
+                    bool fresh = frame != null && frame.Sequence != confirmedSequence;
+                    frame?.Release();
+                    if (fresh)
+                    {
+                        _showHold = _showHoldTransition = false;
+                        return;
+                    }
+                }
+                if (Environment.TickCount64 >= deadline)
+                    throw new TimeoutException($"尚未收到第 {page} 页的新画面，请重试。");
+                await Task.Delay(25);
+            }
+        }, "更新大屏", current);
 
     public Task<bool> SlideCommandAsync(Func<SlideShowSession, Task> command, string what, SlideMove move = SlideMove.None)
     {
