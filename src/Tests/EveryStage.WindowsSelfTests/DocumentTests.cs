@@ -1858,7 +1858,18 @@ internal static class DocumentTests
                     }
                     if (page == "_filesPanel")
                     {
-                        var files = (Control)type.GetField(page, flags)!.GetValue(window)!;
+                        var files = (FilesPanel)type.GetField(page, flags)!.GetValue(window)!;
+                        // The first theme can still be loading its JPEGs after the layout delay.
+                        // Synchronize on visible samples only, since offscreen cards are virtualized.
+                        var mediaGrid = (MediaGrid)FindByTypeName(files, "MediaGrid")!;
+                        var loaded = (ConcurrentDictionary<string, Image>)typeof(FilesPanel)
+                            .GetField("_thumbnailByFileId", flags)!.GetValue(files)!;
+                        Require(WaitFor(() =>
+                        {
+                            var visible = mediaGrid.VisibleItems();
+                            return visible.Count > 0 && visible.All(item =>
+                                loaded.ContainsKey(item.File.Id.ToString()) && !item.Unavailable);
+                        }, 5000), $"Visible sample thumbnails missing before {theme} capture at {window.Size}.");
                         var empty = (Label)files.GetType().GetField("_emptyStateLabel", flags)!.GetValue(files)!;
                         var palette = UiPalette.For(theme);
                         Require(empty.BackColor == palette.Surface && empty.ForeColor == palette.Muted,
