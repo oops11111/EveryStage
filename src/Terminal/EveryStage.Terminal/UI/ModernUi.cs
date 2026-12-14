@@ -356,7 +356,6 @@ internal static class ModernUi
         {
             int w = _combo.ClientSize.Width, h = _combo.ClientSize.Height;
             if (w < 8 || h < 8) return;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
             bool enabled = _combo.Enabled;
             bool active = enabled && (_combo.Focused || _combo.DroppedDown);
             var palette = PaletteFor(_combo);
@@ -375,8 +374,11 @@ internal static class ModernUi
             // WM_PRINT can ignore the window region. Cover the native frame, including the
             // four corners, without clearing the shared DC outside this control.
             var backdrop = _combo.Parent is { BackColor.A: 255 } parent ? parent.BackColor : palette.Surface;
+            // Anti-aliased rectangle edges only partly cover the first row and column.
+            g.SmoothingMode = SmoothingMode.None;
             using (var background = new SolidBrush(backdrop))
                 g.FillRectangle(background, 0, 0, w, h);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var brush = new SolidBrush(fill))
                 g.FillPath(brush, path);
             using (var pen = new Pen(active ? palette.Accent : enabled && _hot && !palette.IsHighContrast ? Blend(palette.Border, palette.Text, 0.25f) : palette.Border, 1F))

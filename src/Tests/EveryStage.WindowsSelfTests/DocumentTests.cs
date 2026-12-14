@@ -430,10 +430,10 @@ internal static class DocumentTests
             {
                 combo.DrawToBitmap(frame, combo.ClientRectangle);
                 int surface = ModernUi.PaletteFor(combo).Surface.ToArgb();
-                foreach (int x in new[] { 1, frame.Width - 2 })
-                    foreach (int y in new[] { 1, frame.Height - 2 })
+                foreach (int x in new[] { 0, 1, frame.Width - 2, frame.Width - 1 })
+                    foreach (int y in new[] { 0, 1, frame.Height - 2, frame.Height - 1 })
                         Require(frame.GetPixel(x, y).ToArgb() == surface,
-                            $"Settings drop-down has a square corner at {x},{y}: {frame.GetPixel(x,y)}");
+                            $"Settings drop-down has a square corner at {x},{y}: {frame.GetPixel(x, y)}");
                 Require(frame.GetPixel(frame.Width / 2, 1).ToArgb() != surface, "Drop-down border missing");
             }
             Console.WriteLine("PASS: Settings drop-down paints rounded corners without the native rectangular frame");
