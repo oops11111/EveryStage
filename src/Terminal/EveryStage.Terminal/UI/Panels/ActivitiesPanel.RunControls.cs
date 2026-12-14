@@ -84,16 +84,30 @@ public sealed partial class ActivitiesPanel
 
     RunRowState IActivityRowHost.StateOf(MediaFile file)
     {
-        var order = RunOrder();
-        int index = order.FindIndex(o => ReferenceEquals(o.Activity.Files[o.Index], file));
-        if (index < 0) return RunRowState.Pending;
-        int live = LivePosition(order);
-        if (index == live) return ProgramIsOnAir(file) ? RunRowState.Live : RunRowState.Pending;
-        if (index == NextPosition(order)) return RunRowState.Next;
-        return live >= 0 && index < live ? RunRowState.Done : RunRowState.Pending;
+        if (ReferenceEquals(file, _currentRunFile))
+        {
+            if (!ProgramIsOnAir(file)) return RunRowState.Pending;
+            return ProgramEngine?.Invoke() switch
+            {
+                { State: PlaybackChannelState.Failed } => RunRowState.Failed,
+                { State: PlaybackChannelState.Loading } => RunRowState.Loading,
+                { IsCompleted: true } => RunRowState.Completed,
+                { State: PlaybackChannelState.Paused } => RunRowState.Paused,
+                { State: PlaybackChannelState.Playing } => RunRowState.Live,
+                _ => RunRowState.Pending,
+            };
+        }
+        if (ReferenceEquals(file, _nextFile)) return RunRowState.Next;
+        return _priorFiles.Contains(file) ? RunRowState.Done : RunRowState.Pending;
     }
 
     MediaFile? IActivityRowHost.PreviewFile => _playback is { State: not PlaybackChannelState.Idle } preview ? preview.CurrentFile : null;
+    PlaybackChannelState IActivityRowHost.PreviewState => _playback?.State ?? PlaybackChannelState.Idle;
+    MediaFile? IActivityRowHost.ProgramFile => ProgramEngine?.Invoke()?.CurrentFile is { } file && ProgramIsOnAir(file) ? file : null;
+    // Resolve the order once per run-bar update, never once per painted row.
+    private MediaFile? _currentRunFile, _nextFile;
+    private readonly HashSet<MediaFile> _priorFiles = new(ReferenceEqualityComparer.Instance);
+    MediaFile? IActivityRowHost.NextFile => _nextFile;
 
     private bool ProgramIsOnAir(MediaFile file) => _stateMachine.State == OutputState.Active
         && _stateMachine.Source == ProgramSource.LocalMedia && ReferenceEquals(ProgramEngine?.Invoke()?.CurrentFile, file);
@@ -166,6 +180,11 @@ public sealed partial class ActivitiesPanel
     {
         var order = RunOrder();
         int next = NextPosition(order), live = LivePosition(order);
+        _currentRunFile = live < 0 ? null : order[live].Activity.Files[order[live].Index];
+        _priorFiles.Clear();
+        for (int i = 0; i < live; i++)
+            _priorFiles.Add(order[i].Activity.Files[order[i].Index]);
+        _nextFile = next < 0 ? null : order[next].Activity.Files[order[next].Index];
         NextCue = live >= 0 && next >= 0
             ? (order[live].Activity.Files[order[live].Index], order[next].Activity, order[next].Activity.Files[order[next].Index])
             : null;

@@ -385,6 +385,7 @@ public sealed class MainWindow : GradientForm
             scenarioStore, scenarioRepository, library, _preview, _fileOpLog, stateMachine)
         {
             ProgramEngine = () => _playback,
+            PreviewMonitor = () => _previewDock.ProgramWindow is int program ? WindowEngine(1 - program) : null,
             Playlists = () => _music.Library.Playlists,
         };
         _activitiesPanel.RunRequested += RunActivityItem;

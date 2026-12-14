@@ -1,11 +1,12 @@
 using System.Drawing.Drawing2D;
 using EveryStage.Terminal.ContentEngine;
 using EveryStage.Terminal.Data;
+using EveryStage.Terminal.Playback;
 
 namespace EveryStage.Terminal.UI.Panels;
 
 /// <summary>Where a run-sheet row stands in the show.</summary>
-internal enum RunRowState { Pending, Done, Next, Live }
+internal enum RunRowState { Pending, Done, Next, Live, Paused, Completed, Loading, Failed }
 
 /// <summary>What an <see cref="ActivityRowView"/> needs from the panel that owns it. The row is a pure
 /// view: selection, playback and every edit stay in <see cref="ActivitiesPanel"/> (and the hidden
@@ -17,6 +18,9 @@ internal interface IActivityRowHost
     RunRowState StateOf(MediaFile file);
     /// <summary>The file shown in the 预览 monitor (a 「预览」 tag on its row), if any.</summary>
     MediaFile? PreviewFile { get; }
+    PlaybackChannelState PreviewState => PlaybackChannelState.Playing;
+    MediaFile? ProgramFile => null;
+    MediaFile? NextFile => null;
     /// <summary>「♪ 开场歌单」 / 「♪ 音乐淡出」 for a section with a music cue, else null.</summary>
     string? MusicCueText(Activity activity);
     Image? ThumbnailFor(MediaFile file);
@@ -39,8 +43,7 @@ internal interface IActivityRowHost
 /// <summary>
 /// One section (环节) of the 流程 run sheet, drawn after the design: a header line「1  开场  3 项 ·
 /// 顺序自动 ───── ⌃」 and, unless collapsed, one row per item: ⋮⋮ · 序号 (1.1) · thumbnail with a type
-/// badge · name / kind · 时长 · 结束后 · 状态 (已播 / ● 大屏播放中 / 下一项 / 待播). The live row is tinted
-/// in the danger colour, the next one in the accent colour.
+/// badge · name / kind · 时长 · 结束后 · 状态. Role colour and selection outline are independent.
 ///
 /// Click selects, Ctrl+click multi-selects, double-click runs the item, right-click opens the panel's
 /// edit menu. Owner-drawn as a single control; colours are read from <see cref="ModernUi"/> at paint
@@ -251,7 +254,6 @@ internal sealed class ActivityRowView : Control
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var nodes = FileNodes.ToList();
         bool sectionSelected = _host.IsSelected(_activityNode);
 
         // Section header: number · name · meta ───── chevron.
@@ -263,15 +265,31 @@ internal sealed class ActivityRowView : Control
         var nameRect = new Rectangle(numberRect.Left + S(22), cy - S(12), nameWidth, S(24));
         TextRenderer.DrawText(g, _activity.Name, SectionFont, nameRect, sectionSelected ? ModernUi.AccentText : ModernUi.Text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        string meta = $"{nodes.Count} 项 · {_activity.DefaultPlayMode.Label()}"
+        int limit = _chevronRect.Left - S(8);
+        if (_activity.IsCollapsed)
+        {
+            // Preserve the most important signal when the section is folded. The underlying
+            // list can be filtered, so check the full activity, not just visible tree nodes.
+            var previewFile = _host.PreviewFile;
+            MediaFile? InSection(MediaFile? file) => file != null && _activity.Files.Contains(file) ? file : null;
+            var current = InSection(_host.ProgramFile) ?? InSection(_host.NextFile) ?? InSection(previewFile);
+            if (current != null)
+            {
+                var status = ResolveStatus(_host.StateOf(current), current == previewFile ? _host.PreviewState : null);
+                DrawStatus(g, new Rectangle(limit - S(78), cy - S(11), S(78), S(22)), status);
+                limit -= S(86);
+            }
+        }
+        string meta = $"{_activityNode.Nodes.Count} 项 · {_activity.DefaultPlayMode.Label()}"
             + (_host.MusicCueText(_activity) is { } cue ? " · " + cue : "")
             + (_activity.IsCollapsed ? " · 已收起" : "");
         int metaWidth = TextRenderer.MeasureText(meta, BodyFont).Width;
-        var metaRect = new Rectangle(nameRect.Right + S(10), cy - S(10), metaWidth, S(20));
-        TextRenderer.DrawText(g, meta, BodyFont, metaRect, ModernUi.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        var metaRect = new Rectangle(nameRect.Right + S(10), cy - S(10), Math.Min(metaWidth, Math.Max(0, limit - nameRect.Right - S(10))), S(20));
+        if (metaRect.Width > S(16))
+            TextRenderer.DrawText(g, meta, BodyFont, metaRect, ModernUi.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         using (var line = new Pen(ModernUi.Palette.IsHighContrast ? ModernUi.Border : ModernUi.Mix(ModernUi.Background, ModernUi.Border, 0.5f)))
-            if (_chevronRect.Left - S(10) > metaRect.Right + S(10))
-                g.DrawLine(line, metaRect.Right + S(10), cy, _chevronRect.Left - S(10), cy);
+            if (limit > metaRect.Right + S(10))
+                g.DrawLine(line, metaRect.Right + S(10), cy, limit, cy);
         DrawChevron(g, _chevronRect, up: !_activity.IsCollapsed, hot: _chevronRect.Contains(_hover));
         if (sectionSelected && Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(_headerRect, -3, -3), ModernUi.Text, ModernUi.Background);
@@ -299,25 +317,75 @@ internal sealed class ActivityRowView : Control
         }
     }
 
+    internal enum Role { Neutral, Program, Next, Preview, Warning }
+    internal readonly record struct Status(string Text, Role Role);
+
+    // Selection is independent. Program and the next target take precedence in this column,
+    // while the thumbnail still shows Preview when the same file has both roles.
+    internal static Status ResolveStatus(RunRowState state, PlaybackChannelState? preview) => state switch
+    {
+        RunRowState.Live => new("播出中", Role.Program),
+        RunRowState.Paused => new("播出暂停", Role.Program),
+        RunRowState.Completed => new("播出完成", Role.Program),
+        RunRowState.Loading => new("播出载入中", Role.Warning),
+        RunRowState.Failed => new("播出失败", Role.Warning),
+        RunRowState.Next => new("下一项", Role.Next),
+        _ when preview == PlaybackChannelState.Failed => new("预览失败", Role.Warning),
+        _ when preview == PlaybackChannelState.Loading => new("预览载入中", Role.Warning),
+        _ when preview == PlaybackChannelState.Paused => new("预览暂停", Role.Preview),
+        _ when preview == PlaybackChannelState.Playing => new("预览中", Role.Preview),
+        RunRowState.Done => new("已播", Role.Neutral),
+        _ => new("待播", Role.Neutral),
+    };
+
+    private void DrawStatus(Graphics g, Rectangle rect, Status status)
+    {
+        var palette = ModernUi.Palette;
+        var (fill, ink) = status.Role switch
+        {
+            Role.Program => (palette.DangerFill, palette.DangerFillForeground),
+            Role.Next => (palette.Preview, palette.PreviewForeground),
+            Role.Preview => (palette.IsHighContrast ? palette.Surface : palette.SurfaceRaised, palette.Success),
+            Role.Warning => (palette.IsHighContrast ? palette.Surface : palette.SurfaceRaised, palette.Warning),
+            _ => (palette.Surface, palette.Muted),
+        };
+        if (status.Role != Role.Neutral)
+        {
+            using var shape = RoundedBox(rect, S(6));
+            using var brush = new SolidBrush(fill);
+            g.FillPath(brush, shape);
+            if (status.Role is Role.Warning or Role.Preview)
+            {
+                using var pen = new Pen(ink);
+                g.DrawPath(pen, shape);
+            }
+        }
+        TextRenderer.DrawText(g, status.Text, StatusFont, rect, ink,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+    }
+
     private void DrawItemRow(Graphics g, Rectangle bounds, TreeNode node, int index, Columns c, MediaFile? preview)
     {
         var file = (MediaFile)node.Tag!;
         var state = _host.StateOf(file);
         bool selected = _host.IsSelected(node), multi = _host.IsMultiSelected(node);
         bool hot = bounds.Contains(_hover);
+        PlaybackChannelState? previewState = ReferenceEquals(preview, file) ? _host.PreviewState : null;
+        var status = ResolveStatus(state, previewState);
 
         bool highContrast = ModernUi.Palette.IsHighContrast;
-        Color fill = highContrast ? ModernUi.Surface : state switch
+        Color fill = highContrast ? ModernUi.Surface : status.Role switch
         {
-            RunRowState.Live => ModernUi.Mix(ModernUi.Background, ModernUi.Danger, 0.16f),
-            RunRowState.Next => ModernUi.Mix(ModernUi.Background, ModernUi.Accent, 0.14f),
+            Role.Program => ModernUi.Mix(ModernUi.Surface, ModernUi.Danger, 0.10f),
+            Role.Next => ModernUi.Mix(ModernUi.Surface, ModernUi.Success, 0.08f),
+            _ when selected || multi => ModernUi.Mix(ModernUi.Surface, ModernUi.Palette.Focus, 0.10f),
             _ => hot ? ModernUi.Mix(ModernUi.Surface, ModernUi.Text, 0.04f) : ModernUi.Surface,
         };
-        Color border = highContrast ? (state == RunRowState.Next || selected || multi ? SystemColors.Highlight : SystemColors.WindowText) : state switch
+        Color border = highContrast ? (state == RunRowState.Next || selected || multi ? SystemColors.Highlight : SystemColors.WindowText) : status.Role switch
         {
-            RunRowState.Live => ModernUi.Danger,
-            RunRowState.Next => ModernUi.Accent,
-            _ when selected || multi => ModernUi.Accent,
+            _ when selected || multi => ModernUi.Palette.Focus,
+            Role.Program => ModernUi.Palette.ProgramBorder,
+            Role.Next => ModernUi.Success,
             _ => ModernUi.Mix(ModernUi.Surface, ModernUi.Border, 0.45f),
         };
         using (var path = RoundedBox(bounds, S(8)))
@@ -337,8 +405,15 @@ internal sealed class ActivityRowView : Control
         }
 
         bool done = state == RunRowState.Done;
-        Color text = done ? ModernUi.Muted : ModernUi.Text;
+        Color text = done && status.Role == Role.Neutral ? ModernUi.Muted : ModernUi.Text;
         int cy = bounds.Top + bounds.Height / 2;
+        if (status.Role is Role.Program or Role.Next)
+        {
+            using var marker = new Pen(highContrast ? SystemColors.WindowText :
+                status.Role == Role.Program ? ModernUi.Danger : ModernUi.Success, S(4))
+                { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(marker, S(7), cy - S(14), S(7), cy + S(14));
+        }
 
         // ⋮⋮ grip: drag to reorder within the section (or 上移 / 下移 in the menu).
         using (var dots = new SolidBrush(highContrast ? ModernUi.Text : ModernUi.Mix(ModernUi.Surface, ModernUi.Muted, 0.7f)))
@@ -353,13 +428,20 @@ internal sealed class ActivityRowView : Control
         DrawThumbnail(g, thumb, file);
         var preShowProblem = _host.PreShowProblemOf(file);
         bool unavailable = preShowProblem != null || _host.IsUnavailable(file) == true;
-        if (ReferenceEquals(preview, file) && state != RunRowState.Live)
+        if (previewState is not (null or PlaybackChannelState.Idle))
         {
-            var tag = new Rectangle(thumb.Left + S(3), thumb.Top + S(3), S(30), S(15));
+            bool failed = previewState == PlaybackChannelState.Failed;
+            var tag = new Rectangle(thumb.Left + S(3), thumb.Top + S(3), S(failed ? 48 : 30), S(15));
+            string marker = previewState switch
+            {
+                PlaybackChannelState.Failed => "预览失败",
+                PlaybackChannelState.Loading => "载入",
+                _ => "预览",
+            };
             using (var path = RoundedBox(tag, S(3)))
-            using (var brush = new SolidBrush(ModernUi.Palette.Preview))
+            using (var brush = new SolidBrush(failed ? ModernUi.Palette.DangerFill : ModernUi.Palette.Preview))
                 g.FillPath(brush, path);
-            TextRenderer.DrawText(g, "预览", BadgeFont, tag, ModernUi.Palette.PreviewForeground,
+            TextRenderer.DrawText(g, marker, BadgeFont, tag, failed ? ModernUi.Palette.DangerFillForeground : ModernUi.Palette.PreviewForeground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
 
@@ -418,22 +500,14 @@ internal sealed class ActivityRowView : Control
                 ModernUi.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
 
-        (string status, Color color) = state switch
-        {
-            RunRowState.Live => ("● 大屏播放中", ModernUi.Danger),
-            RunRowState.Next => ("下一项", ModernUi.AccentText),
-            RunRowState.Done => ("已播", ModernUi.Muted),
-            _ => ("待播", ModernUi.Muted),
-        };
-        TextRenderer.DrawText(g, status, StatusFont, Rectangle.FromLTRB(c.Status, bounds.Top, bounds.Right - S(8), bounds.Bottom),
-            color, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        DrawStatus(g, new Rectangle(c.Status, cy - S(11), S(78), S(22)), status);
 
         if (multi)
         {
             // Ctrl+click multi-selection (for 统一设置属性…) gets a check mark, distinct from plain selection.
             var check = new Rectangle(bounds.Right - S(24), cy - S(8), S(16), S(16));
             using (var brush = new SolidBrush(ModernUi.Accent)) g.FillEllipse(brush, check);
-            using var pen = new Pen(highContrast ? SystemColors.HighlightText : Color.White, 1.8F) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var pen = new Pen(highContrast ? SystemColors.HighlightText : ModernUi.AccentForeground, 1.8F) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             g.DrawLines(pen, new[]
             {
                 new PointF(check.Left + check.Width * 0.27f, check.Top + check.Height * 0.52f),

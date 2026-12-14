@@ -109,12 +109,14 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     private readonly RoundedActionButton _runPreviousButton;
     private readonly RoundedActionButton _runPreviewButton;
     private readonly System.Windows.Forms.Timer _liveTimer;
-    private MediaFile? _lastLiveFile;
+    private (MediaFile? Live, PlaybackChannelState? State, bool Completed,
+        MediaFile? Preview, PlaybackChannelState? PreviewState) _lastMonitorState;
     private readonly ToolTip _toolTip = new();
 
     /// <summary>The engine that drives the big screen (null while no extended display is bound). The
     /// run sheet's 「大屏播放中 / 下一项 / 已播」 follow it, or the Preview engine when it is null.</summary>
     public Func<PlaybackEngine?>? ProgramEngine { get; set; }
+    internal Func<PlaybackEngine?>? PreviewMonitor { get; set; }
 
     /// <summary>Shows a toast in the main window (wired by MainWindow to its ToastStack; same pattern as
     /// SettingsPanel's). The delete flows in ActivitiesPanel.Scenarios.cs use it for the 10 s 撤销 offer
@@ -480,30 +482,26 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         _liveTimer = new System.Windows.Forms.Timer { Interval = 400 };
         _liveTimer.Tick += (_, _) =>
         {
-            var live = LiveEngine?.CurrentFile;
-            if (ReferenceEquals(live, _lastLiveFile))
+            if (Parent == null || !Visible) return;
+            // A Take can swap window roles even when automatic cueing is off.
+            if (PreviewMonitor?.Invoke() is { } monitor) AttachPlaybackEngine(monitor);
+            var engine = LiveEngine;
+            var live = engine?.CurrentFile;
+            var preview = _playback?.CurrentFile;
+            var monitors = (live, engine?.State, engine?.IsCompleted == true, preview, _playback?.State);
+            if (monitors != _lastMonitorState)
             {
-                if (Parent != null && Visible && !_editing) CheckNextPreview?.Invoke();
-                // P-02: only the row containing the live file repaints (its progress/state is
-                // what actually moves) — invalidating every row every 400 ms repainted the
-                // whole run sheet for one row's progress. If the live file belongs to no row
-                // here (e.g. played straight from the 文件 panel), no row is invalidated.
-                if (Visible && _lastLiveFile != null
-                    && (ProgramEngine?.Invoke() is { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused }
-                        || _playback is { State: PlaybackChannelState.Playing or PlaybackChannelState.Paused }))
-                {
-                    foreach (var row in _activityRows.Controls.OfType<ActivityRowView>())
-                    {
-                        if (!row.Activity.Files.Contains(_lastLiveFile)) continue;
-                        row.Invalidate();
-                        break;
-                    }
-                }
-                return;
+                _lastMonitorState = monitors;
+                RefreshCardStyles();
             }
-            _lastLiveFile = live;
-            RefreshCardStyles();
-            if (Parent != null && Visible && !_editing) CheckNextPreview?.Invoke();
+            else if (live != null || preview != null)
+            {
+                // Progress can move in two different sections. Leave all unrelated rows alone.
+                foreach (var row in _activityRows.Controls.OfType<ActivityRowView>())
+                    if ((live != null && row.Activity.Files.Contains(live)) ||
+                        (preview != null && row.Activity.Files.Contains(preview))) row.Invalidate();
+            }
+            if (!_editing) CheckNextPreview?.Invoke();
         };
         _liveTimer.Start();
         _visibleFileCheckTimer.Tick += (_, _) => _ = RefreshVisibleFileStatesAsync();

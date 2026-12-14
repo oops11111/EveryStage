@@ -28,6 +28,7 @@ internal static class ActivityPlaybackTests
         try
         {
             TestNextCue(root);
+            DocumentTests.TestActivityStates();
             foreach (string test in new[] { "reorder", "removed", "decline", "manual-declined",
                 "loop-failure", "hold", "auto", "boundary", "manual", "manual-mode", "declined-auto", "stop", "group-once", "group-loop", "group-next", "group-manual" })
                 RunCase(root, test);
@@ -90,6 +91,10 @@ internal static class ActivityPlaybackTests
         panel.RefreshTree();
         if (panel.NextCue is not { } cue || cue.Live != live || cue.Next != next || cue.Activity != group)
             throw new InvalidOperationException("Next target and the displayed cue must agree across a background track.");
+        var rowHost = (IActivityRowHost)panel;
+        if (rowHost.NextFile != next || rowHost.StateOf(next) != RunRowState.Next ||
+            rowHost.StateOf(music) != RunRowState.Pending || rowHost.StateOf(live) == RunRowState.Live)
+            throw new InvalidOperationException("Run sheet confused a preview or background track with the on-air and next items.");
         using var host = new Form { ShowInTaskbar = false, Opacity = 0,
             StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ClientSize = new Size(552, 460) };
         panel.Dock = DockStyle.Fill;
@@ -123,7 +128,7 @@ internal static class ActivityPlaybackTests
         if (!program.CueActivityItem(group, 2)) throw new InvalidOperationException("Could not stage the last item.");
         panel.RefreshTree();
         panel.RunNext();
-        if (go.Enabled || panel.NextCue != null || ran.Count != 3)
+        if (go.Enabled || panel.NextCue != null || rowHost.NextFile != null || rowHost.StateOf(live) != RunRowState.Done || ran.Count != 3)
             throw new InvalidOperationException("Manual GO crossed the section boundary.");
         Console.WriteLine("PASS: activity edit mode, manual preview, GO button/hotkey and section boundary");
         Console.WriteLine("PASS: muted cue, Office cover, manual preview protection and from-start activity GO");

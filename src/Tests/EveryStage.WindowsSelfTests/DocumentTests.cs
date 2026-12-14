@@ -1005,14 +1005,97 @@ internal static class DocumentTests
         finally { ThemeManager.HighContrastProbe = originalProbe; ThemeManager.Apply(form, saved); }
     }
 
+    internal static void TestActivityStates()
+    {
+        var previous = (ModernUi.Palette, ModernUi.CurrentTheme, ThemeManager.HighContrastProbe);
+        var group = new StageActivity { Name = "开场发布" };
+        var parent = new TreeNode { Tag = group };
+        foreach (var (name, kind) in new[] { ("开场倒计时.mp4", MediaKind.Video), ("年度品牌发布会.mp4", MediaKind.Video),
+            ("主讲人介绍.pptx", MediaKind.Document), ("产品演示.mp4", MediaKind.Video), ("新品概览.jpg", MediaKind.Image) })
+        {
+            var file = new MediaFile { SourcePath = name, Kind = kind };
+            group.Files.Add(file);
+            parent.Nodes.Add(new TreeNode { Tag = file });
+        }
+        var files = group.Files;
+        var host = new TestActivityRowHost { ProgramFile = files[1], NextFile = files[2], SelectedNode = parent.Nodes[3] };
+        host.States[files[0]] = RunRowState.Done;
+        host.States[files[1]] = RunRowState.Live;
+        host.States[files[2]] = RunRowState.Next;
+        using var row = new ActivityRowView(host, group, parent, 2);
+        int S(int value) => row.LogicalToDeviceUnits(value);
+        var shots = Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, "artifacts", "screenshots"));
+        try
+        {
+            foreach (var theme in new[] { AppTheme.Tech, AppTheme.Light, AppTheme.Dark, AppTheme.System })
+            {
+                ThemeManager.HighContrastProbe = () => theme == AppTheme.System;
+                var palette = UiPalette.For(theme);
+                ModernUi.SetPalette(palette, theme);
+                row.BackColor = palette.Background;
+                host.PreviewFile = files[3];
+                host.PreviewState = PlaybackChannelState.Playing;
+                host.States[files[1]] = RunRowState.Live;
+                group.IsCollapsed = false;
+                row.FitToWidth(S(theme == AppTheme.Light ? 752 : 536));
+                var columns = ActivityRowView.ColumnsFor(row.Width, S);
+                using var shot = Capture(row);
+                string label = theme == AppTheme.System ? "simulated-contrast" : theme.ToString();
+                shot.Save(Path.Combine(shots.FullName, $"activity-roles-{label}.png"), ImageFormat.Png);
+                int statusX = columns.Status + S(6);
+                int center = S(44) + S(56) / 2;
+                int step = S(56) + S(4);
+                Require(shot.GetPixel(statusX, center + step).ToArgb() == palette.DangerFill.ToArgb(), "On-air badge lost its program fill.");
+                Require(shot.GetPixel(statusX, center + step * 2).ToArgb() == palette.Preview.ToArgb(), "Next badge lost its cue fill.");
+                host.PreviewFile = files[2];
+                using var cued = Capture(row);
+                Require(cued.GetPixel(statusX, center + step * 2).ToArgb() == palette.Preview.ToArgb(),
+                    "Preview replaced the next target instead of coexisting with it.");
+                if (theme == AppTheme.Tech)
+                {
+                    cued.Save(Path.Combine(shots.FullName, "activity-roles-cued.png"), ImageFormat.Png);
+                    host.PreviewState = PlaybackChannelState.Failed;
+                    host.States[files[1]] = RunRowState.Paused;
+                    using var failed = Capture(row);
+                    failed.Save(Path.Combine(shots.FullName, "activity-roles-preview-failure.png"), ImageFormat.Png);
+                    Require(failed.GetPixel(statusX, center + step * 2).ToArgb() == palette.Preview.ToArgb(),
+                        "A failed preview changed the next target.");
+                }
+                group.IsCollapsed = true;
+                row.FitToWidth(S(340));
+                using var folded = Capture(row);
+                if (theme == AppTheme.Tech)
+                    folded.Save(Path.Combine(shots.FullName, "activity-roles-folded.png"), ImageFormat.Png);
+                Require(folded.GetPixel(row.Width - S(44) - S(78) + S(5), S(26)).ToArgb() == palette.DangerFill.ToArgb(),
+                    "Folding a live section hid the program badge.");
+            }
+            Require(ActivityRowView.ResolveStatus(RunRowState.Failed, null).Text == "播出失败" &&
+                ActivityRowView.ResolveStatus(RunRowState.Loading, null).Text == "播出载入中" &&
+                ActivityRowView.ResolveStatus(RunRowState.Paused, null).Text == "播出暂停" &&
+                ActivityRowView.ResolveStatus(RunRowState.Done, PlaybackChannelState.Failed).Text == "预览失败" &&
+                ActivityRowView.ResolveStatus(RunRowState.Next, PlaybackChannelState.Paused).Text == "下一项",
+                "Activity status precedence is incorrect.");
+        }
+        finally
+        {
+            ThemeManager.HighContrastProbe = previous.HighContrastProbe;
+            ModernUi.SetPalette(previous.Palette, previous.CurrentTheme);
+        }
+        Console.WriteLine("PASS: activity program, preview, next and selection across three palettes and simulated contrast");
+    }
+
     private sealed class TestActivityRowHost : IActivityRowHost
     {
         public TreeNode? SelectedNode { get; set; }
         public RunRowState State { get; set; }
+        public Dictionary<MediaFile, RunRowState> States { get; } = new();
+        public MediaFile? ProgramFile { get; set; }
+        public MediaFile? NextFile { get; set; }
         public MediaFile? PreviewFile { get; set; }
+        public PlaybackChannelState PreviewState { get; set; } = PlaybackChannelState.Playing;
         public bool IsSelected(TreeNode node) => ReferenceEquals(node, SelectedNode);
         public bool IsMultiSelected(TreeNode node) => false;
-        public RunRowState StateOf(MediaFile file) => State;
+        public RunRowState StateOf(MediaFile file) => States.GetValueOrDefault(file, State);
         public string? MusicCueText(StageActivity activity) => null;
         public Image? ThumbnailFor(MediaFile file) => null;
         public bool? IsUnavailable(MediaFile file) => null;
