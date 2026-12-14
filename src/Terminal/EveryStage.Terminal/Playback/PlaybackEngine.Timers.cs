@@ -13,9 +13,7 @@ public sealed partial class PlaybackEngine
     {
         var duration = file.StayDuration ?? DefaultStayDurationOrZero();
         // Static images have no natural end. Respect explicit timings (including indefinite).
-        if (file.Kind == MediaKind.Image && file.StayDuration == null && duration == TimeSpan.Zero
-            && _currentActivity?.DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop
-            && file.OnCompletion is CompletionAction.NextItem or CompletionAction.Stop or CompletionAction.Loop)
+        if (file.StayDuration == null && duration == TimeSpan.Zero && _currentActivity?.UsesImageTimer(file) == true)
             duration = TimeSpan.FromSeconds(5);
         ArmStayDurationTimer(file, duration, isFreshStart: true);
     }

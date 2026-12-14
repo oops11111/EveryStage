@@ -194,6 +194,7 @@ public sealed class SettingsPanel : UserControl
         _defaultStayDurationEnabledCheckbox.CheckedChanged += (_, _) =>
             _defaultStayDurationSeconds.Enabled = _defaultStayDurationEnabledCheckbox.Checked;
         var output = Section("输出与播放");
+        output.MinimumLogicalWidth = 280;
         var extendWizard = new RoundedActionButton { Text = "扩展屏向导...", Width = 112, Height = 30 };
         ModernUi.StyleButton(extendWizard);
         extendWizard.Click += (_, _) => ExtendDisplayWizard.Show(this);
@@ -265,7 +266,7 @@ public sealed class SettingsPanel : UserControl
         _audioOutputComboBox.SelectedIndexChanged += OnAudioOutputChanged;
         output.AddRow("音频输出设备", "视频声音和背景音乐共用设备；新播放生效，当前播放不会切换。设备不可用时，新播放回退系统默认设备。更改前会确认，10 秒内可撤销。",
             "新播放生效", UiForegroundRole.Warning, _audioOutputComboBox);
-        output.AddRow("图片 / 文档默认停留时长", "没有单独设置停留时长的项目停留多久后进入下一项；关闭则一直停留到手动切换",
+        output.AddRow("图片 / 文档默认停留时长", "关闭时通常等待手动切换。文件库和播放组中的图片若需自动切换、循环或停止，未指定时长时使用 5 秒。",
             "下一项生效", UiForegroundRole.Accent, _defaultStayDurationEnabledCheckbox, _defaultStayDurationSeconds, secondsLabel);
         _completionComboBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "播完后（默认）" };
         _completionComboBox.Items.AddRange(CompletionChoices.Select(c => (object)c.Label).ToArray());
@@ -1055,13 +1056,19 @@ public sealed class SettingsPanel : UserControl
                 foreach (var control in _controls) if (control is not ComboBox) fixedWidth += control.Width + gap;
                 int combos = _controls.Count(c => c is ComboBox);
                 int comboWidth = combos > 0 ? Math.Max(S(80), (width - fixedWidth) / combos) : 0;
-                int x = 0, rowHeight = 0;
+                int x = 0, rowHeight = _controls.Length == 0 ? 0 : _controls.Max(c => c.Height);
                 foreach (var control in _controls)
                 {
                     if (control is ComboBox) control.Width = comboWidth;
-                    control.Location = new Point(x, y);
+                    if (control is Label { AutoEllipsis: true, AutoSize: false } && controlsWidth > width)
+                        control.Width = Math.Max(S(40), control.Width - (controlsWidth - width));
+                    if (x > 0 && x + control.Width > width)
+                    {
+                        x = 0;
+                        y += rowHeight + gap;
+                    }
+                    control.Location = new Point(x, y + (rowHeight - control.Height) / 2);
                     x += control.Width + gap;
-                    rowHeight = Math.Max(rowHeight, control.Height);
                 }
                 Height = y + rowHeight + S(12);
                 return;

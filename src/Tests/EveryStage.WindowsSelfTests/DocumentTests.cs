@@ -409,6 +409,7 @@ internal static class DocumentTests
                     return [new EveryStage.Rendering.Audio.AudioOutputDevice("mock-endpoint", "模拟输出")];
                 },
             };
+            panel.Size = new Size(552, 550);
             panel.CreateControl();
             panel.Refresh_();
             TestSettingsPanelThemeRoles(panel);
@@ -424,6 +425,17 @@ internal static class DocumentTests
             var combo = Descendants(panel).OfType<ComboBox>().Single(c => c.AccessibleName == "音频输出设备");
             Require(combo.SelectedItem?.ToString() == "模拟输出" && settings.Current.AudioOutputDeviceId == "mock-endpoint",
                 "Device refresh lost the persisted output");
+            var sizeInput = Descendants(panel).OfType<NumericUpDown>().Single(c => c.AccessibleName == "大屏视频缩放百分比");
+            var suffix = sizeInput.Parent!.Controls.OfType<Label>().Single(l => l.Text == "%");
+            var viewport = (ScrollableControl)sizeInput.Parent.Parent!.Parent!;
+            foreach (int width in new[] { 552, 488, 792, 552 })
+            {
+                panel.Width = width;
+                panel.PerformLayout();
+                Require(!viewport.HorizontalScroll.Visible &&
+                    viewport.ClientRectangle.Contains(viewport.RectangleToClient(suffix.RectangleToScreen(suffix.ClientRectangle))),
+                    $"Video size percentage clipped at {width}");
+            }
             Console.WriteLine("PASS: Appearance skips device enumeration, Output coalesces scans and preserves selection");
 
             using (var frame = new Bitmap(combo.Width, combo.Height))
@@ -1928,6 +1940,10 @@ internal static class DocumentTests
                 {
                     showPanel.Invoke(window, new[] { type.GetField(page, flags)!.GetValue(window)! });
                     Pump(150);
+                    string title = page switch { "_filesPanel" => "文件", "_activitiesPanel" => "活动",
+                        "_devicesPanel" => "设备", _ => "设置" };
+                    Require(Descendants(window).OfType<NavItem>().Single(n => n.Rail && n.Selected).AccessibleName == title,
+                        $"Incorrect selected page for {title}");
                     if (page == "_settingsPanel")
                     {
                         var tags = Descendants(window).OfType<Label>().Where(label => Equals(label.Tag, "effect")).ToArray();

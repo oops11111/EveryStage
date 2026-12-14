@@ -493,7 +493,7 @@ internal sealed class ActivityRowView : Control
     /// transition — instead of inventing a second wording for the same fact. Background audio
     /// is the one exception: its kind line already says it plays under the whole section, and
     /// its DurationText （贯穿本环节） would only repeat that.</summary>
-    private static string NarrowSecondLine(MediaFile file)
+    private string NarrowSecondLine(MediaFile file)
     {
         string line = KindOnly(file);
         if (!file.IsBackgroundAudio) line += " · " + DurationText(file);
@@ -517,19 +517,20 @@ internal sealed class ActivityRowView : Control
 
     /// <summary>「时长」: how long the item holds the screen. Media length is not stored, so video and
     /// audio read 「播完」.</summary>
-    private static string DurationText(MediaFile file)
+    private string DurationText(MediaFile file)
     {
         if (file.IsBackgroundAudio) return "贯穿本环节";
         if (file.Kind is MediaKind.Image or MediaKind.Document)
-            return file.StayDuration is { } stay ? $"停留 {stay.TotalSeconds:0} 秒" : "手动翻页";
+            return file.StayDuration is { } stay ? $"停留 {stay.TotalSeconds:0} 秒"
+                : _activity.UsesImageTimer(file) ? "默认计时" : file.Kind == MediaKind.Image ? "默认停留" : "手动翻页";
         return "播完";
     }
 
     /// <summary>「结束后」: what happens when the item finishes.</summary>
-    private static string AfterText(MediaFile file)
+    private string AfterText(MediaFile file)
     {
         if (file.IsBackgroundAudio) return "继续播放";
-        if (file.Kind is MediaKind.Image or MediaKind.Document && file.StayDuration == null) return "停留";
+        if (file.Kind is MediaKind.Image or MediaKind.Document && file.StayDuration == null && !_activity.UsesImageTimer(file)) return "停留";
         return file.OnCompletion switch
         {
             CompletionAction.Loop => "循环",

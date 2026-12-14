@@ -109,6 +109,7 @@ public sealed class MainWindow : GradientForm
     /// <see cref="ThemeManager.Apply"/> runs, so <see cref="ShowPanel"/> re-themes a page that missed
     /// a switch (or the saved theme at startup) from this palette.</summary>
     private readonly Dictionary<Control, UiPalette> _panelPalettes = new();
+    private readonly Dictionary<Control, NavItem> _pageButtons = new();
 
     /// <summary>A problem found at startup that the operator must fix. The toast carries a
     /// dismiss action, so it lives 10 s (see <see cref="ToastStack"/>) instead of vanishing
@@ -400,16 +401,17 @@ public sealed class MainWindow : GradientForm
         settingsStore.SettingsChanged += OnSettingsChanged;
         settingsStore.AudioOutputFallback += OnAudioOutputFallback;
 
-        filesButton.Click += (_, _) => { ModernUi.SetNavActive(navButtons, filesButton); ShowPanel(_filesPanel); };
-        activitiesButton.Click += (_, _) => { ModernUi.SetNavActive(navButtons, activitiesButton); ShowPanel(_activitiesPanel); };
-        devicesButton.Click += (_, _) => { ModernUi.SetNavActive(navButtons, devicesButton); ShowPanel(_devicesPanel); };
-        settingsButton.Click += (_, _) => { ModernUi.SetNavActive(navButtons, settingsButton); ShowPanel(_settingsPanel); };
+        _pageButtons.Add(_filesPanel, filesButton);
+        _pageButtons.Add(_activitiesPanel, activitiesButton);
+        _pageButtons.Add(_devicesPanel, devicesButton);
+        _pageButtons.Add(_settingsPanel, settingsButton);
+        foreach (var (page, button) in _pageButtons)
+            button.Click += (_, _) => ShowPanel(page);
         // DEV-05: the 详情面板's "统一翻页过场设置..." entry jumps to the existing global
         // setting (same nav state + panel switch as the settings button, then the section
         // reveal inside the panel). No new setting, no dialog.
         _activitiesPanel.ShowTransitionSettingsRequested = () =>
         {
-            ModernUi.SetNavActive(navButtons, settingsButton);
             ShowPanel(_settingsPanel);
             _settingsPanel.RevealSlideTransition();
         };
@@ -489,7 +491,6 @@ public sealed class MainWindow : GradientForm
         ShowPanel(_filesPanel);
         ApplyTheme(settingsStore.Current.Theme);
         ThemeManager.FollowSystemTheme(this, () => settingsStore.Current.Theme, () => ApplyTheme(settingsStore.Current.Theme));
-        ModernUi.SetNavActive(navButtons, filesButton);
 
         // Terminal is meant to run unattended in the background (PLANNING.md's whole framing) —
         // closing this operator window shouldn't end the process, only hide it. Reopening it today
@@ -774,6 +775,7 @@ public sealed class MainWindow : GradientForm
 
     private void ShowPanel(Control panel)
     {
+        if (_pageButtons.TryGetValue(panel, out var active)) ModernUi.SetNavActive(_pageButtons.Values, active);
         if (panel.Parent != _panelHost)
         {
             _panelHost.SuspendLayout();

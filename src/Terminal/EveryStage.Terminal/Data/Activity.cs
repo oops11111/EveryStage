@@ -22,6 +22,10 @@ namespace EveryStage.Terminal.Data;
 /// </summary>
 public sealed class Activity
 {
+    internal bool UsesImageTimer(MediaFile file) =>
+        DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop && file.Kind == MediaKind.Image &&
+        file.OnCompletion is CompletionAction.NextItem or CompletionAction.Stop or CompletionAction.Loop;
+
     public Guid Id { get; init; } = Guid.NewGuid();
     public required string Name { get; set; }
     public bool IsCollapsed { get; set; }
