@@ -106,6 +106,15 @@ internal static class ActivityPlaybackTests
         ButtonNamed("编排").PerformClick();
         panel.RunNext();
         if (ran.Count != 1 || go.Visible) throw new InvalidOperationException("Editing left GO active.");
+        host.ClientSize = new Size(panel.LogicalToDeviceUnits(792), panel.LogicalToDeviceUnits(510));
+        var rows = panel.Controls.OfType<FlowLayoutPanel>().Single(p => p.Dock == DockStyle.Fill);
+        if (rows.Width >= panel.ClientSize.Width) throw new InvalidOperationException("Wide edit mode lost its property pane.");
+        ButtonNamed("播控").PerformClick();
+        if (rows.Width != panel.ClientSize.Width || go.Parent!.Width != rows.Width)
+            throw new InvalidOperationException("Program list or run bar still reserved space for the property pane.");
+        ButtonNamed("编排").PerformClick();
+        if (rows.HorizontalScroll.Visible || rows.Width >= panel.ClientSize.Width)
+            throw new InvalidOperationException("Switching to edit mode retained the wide run list's scroll extent.");
         ButtonNamed("播控").PerformClick();
         go.PerformClick();
         panel.RunNext();

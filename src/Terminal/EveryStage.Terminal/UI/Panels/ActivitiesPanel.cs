@@ -243,8 +243,15 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
             ModernUi.StyleButton(editMode, primary: editing);
             ModernUi.StyleButton(runMode, primary: !editing);
             _playSelectedItem.Text = editing ? "预览所选" : "▶ 从这里开始播";
-            _runControls.Visible = !editing;
-            LayoutHeader();
+            _activityRows.SuspendLayout();
+            try
+            {
+                _runControls.Visible = !editing;
+                LayoutHeader();
+                UpdateDetailPanelVisibility();
+            }
+            finally { _activityRows.ResumeLayout(true); }
+            _activityRows.PerformLayout();
             RefreshCardStyles();
         }
 
@@ -400,7 +407,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         var columnHeader = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Color.Transparent };
         columnHeader.Paint += (_, e) =>
         {
-            var c = ActivityRowView.ColumnsFor(columnHeader.Width - SystemInformation.VerticalScrollBarWidth - 2, LogicalToDeviceUnits);
+            var c = ActivityRowView.ColumnsFor(RowWidth(), LogicalToDeviceUnits);
             using var font = new Font(ModernUi.UiFont, 8.5F);
             void Draw(string text, int x) => TextRenderer.DrawText(e.Graphics, text, font, new Point(x, (columnHeader.Height - font.Height) / 2), ModernUi.Muted);
             Draw("序号", c.Number);
@@ -421,7 +428,11 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
             BackColor = Color.Transparent,
         };
         _activityRows.TabIndex = 1; // AP-12: after the header (0), before the detail panel (2)
-        _activityRows.Resize += (_, _) => LayoutRows();
+        _activityRows.Resize += (_, _) =>
+        {
+            LayoutRows();
+            columnHeader.Invalidate();
+        };
         _emptyState = ModernUi.SetForegroundRole(new Label
         {
             Text = "这个方案还没有环节\r\n点右上角「＋ 环节」开始编排活动",
@@ -709,10 +720,12 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
 
     /// <summary>Gives every row the list's width and the height that width needs. The scrollbar's width
     /// is always reserved, so a scrollbar appearing can't change the width and re-trigger layout.</summary>
+    private int RowWidth() => Math.Max(LogicalToDeviceUnits(320),
+        _activityRows.Width - SystemInformation.VerticalScrollBarWidth - _activityRows.Padding.Horizontal - 2);
+
     private void LayoutRows()
     {
-        int width = Math.Max(LogicalToDeviceUnits(320),
-            _activityRows.Width - SystemInformation.VerticalScrollBarWidth - _activityRows.Padding.Horizontal - 2);
+        int width = RowWidth();
         if (width == _lastRowsLayoutWidth) return; // same width as last fit — nothing to redo (P-07)
         _lastRowsLayoutWidth = width;
         _activityRows.SuspendLayout();

@@ -557,6 +557,13 @@ public sealed partial class ActivitiesPanel
     /// instead of the old full-height slab.</summary>
     private void UpdateDetailPanelVisibility()
     {
+        if (!_editing)
+        {
+            _detailPanelForced = false;
+            _detailPanel.Visible = _detailToggleButton.Visible = false;
+            _detailPanel.Dock = DockStyle.Right;
+            return;
+        }
         bool fits = ClientSize.Width - _detailPanel.Width >= LogicalToDeviceUnits(340);
         if (_detailPanelForced && fits) SetDetailPanelForced(false); // widened: back to docked
         UpdateDetailCardHeight();
