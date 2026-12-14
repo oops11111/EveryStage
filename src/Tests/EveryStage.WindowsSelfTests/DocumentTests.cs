@@ -426,6 +426,18 @@ internal static class DocumentTests
                 "Device refresh lost the persisted output");
             Console.WriteLine("PASS: Appearance skips device enumeration, Output coalesces scans and preserves selection");
 
+            using (var frame = new Bitmap(combo.Width, combo.Height))
+            {
+                combo.DrawToBitmap(frame, combo.ClientRectangle);
+                int surface = ModernUi.PaletteFor(combo).Surface.ToArgb();
+                foreach (int x in new[] { 1, frame.Width - 2 })
+                    foreach (int y in new[] { 1, frame.Height - 2 })
+                        Require(frame.GetPixel(x, y).ToArgb() == surface,
+                            $"Settings drop-down has a square corner at {x},{y}: {frame.GetPixel(x,y)}");
+                Require(frame.GetPixel(frame.Width / 2, 1).ToArgb() != surface, "Drop-down border missing");
+            }
+            Console.WriteLine("PASS: Settings drop-down paints rounded corners without the native rectangular frame");
+
             var library = new FileLibraryStore(Path.Combine(root, "files.json"));
             using var files = new FilesPanel(library, new EveryStage.Terminal.Logging.FileOperationLogger(root), new ScenarioStore(),
                 new ScenarioRepository(Path.Combine(root, "scenarios.json")), null);

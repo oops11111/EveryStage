@@ -372,12 +372,13 @@ internal static class ModernUi
             path.CloseFigure();
 
             Color fill = enabled && _hot && !palette.IsHighContrast ? Blend(palette.SurfaceRaised, palette.Text, 0.05f) : palette.SurfaceRaised;
-            // Fill only the region-shaped area, never Clear(): under WM_PRINT the DC is the whole target
-            // bitmap, not this control's clipped window.
+            // WM_PRINT can ignore the window region. Cover the native frame, including the
+            // four corners, without clearing the shared DC outside this control.
+            var backdrop = _combo.Parent is { BackColor.A: 255 } parent ? parent.BackColor : palette.Surface;
+            using (var background = new SolidBrush(backdrop))
+                g.FillRectangle(background, 0, 0, w, h);
             using (var brush = new SolidBrush(fill))
-            {
-                g.FillRectangle(brush, 1, 1, w - 2, h - 2);
-            }
+                g.FillPath(brush, path);
             using (var pen = new Pen(active ? palette.Accent : enabled && _hot && !palette.IsHighContrast ? Blend(palette.Border, palette.Text, 0.25f) : palette.Border, 1F))
                 g.DrawPath(pen, path);
 
