@@ -10,12 +10,23 @@ namespace EveryStage.Terminal.Data;
 public enum MediaKind { Image, Video, Audio, Document }
 
 /// <summary>播放模式，可在活动级设置默认值，也可在文件级覆盖 (PLANNING.md §6).</summary>
-public enum PlayMode { SequentialAuto, ManualSelect }
+public enum PlayMode { SequentialAuto, ManualSelect, GroupOnce, GroupLoop }
+
+public static class PlayModeLabels
+{
+    public static string Label(this PlayMode mode) => mode switch
+    {
+        PlayMode.ManualSelect => "手动点选",
+        PlayMode.GroupOnce => "组内顺序 · 播完停止",
+        PlayMode.GroupLoop => "整组循环",
+        _ => "顺序自动",
+    };
+}
 
 /// <summary>播放完成后动作: 自动下一项/循环/停留末帧/切黑.</summary>
 /// <summary>播完后. <see cref="MainKeyVisual"/>: show the 主 KV image from 设置 (black when none is set),
 /// still on air.</summary>
-public enum CompletionAction { NextItem, Loop, HoldOnLastFrame, BlackScreen, MainKeyVisual }
+public enum CompletionAction { NextItem, Loop, HoldOnLastFrame, BlackScreen, MainKeyVisual, Stop }
 
 /// <summary>背景音频叠加时，扩展屏应显示的内容 (PLANNING.md §6 音频特殊性).</summary>
 public enum AudioVisual { Waveform, DefaultBackgroundImage, Black }

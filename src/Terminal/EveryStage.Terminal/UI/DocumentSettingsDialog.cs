@@ -146,7 +146,7 @@ public sealed class DocumentSettingsDialog : Form
             {
                 DocumentFormat.Presentation => "静态幻灯片不保留动画、转场和嵌入音视频；未安装 PowerPoint/WPS 时自动使用静态模式。本地直通：由 WPS/PowerPoint 直接在扩展屏上放映（需在设置里打开直通总开关），终端机不采集画面，翻页在演讲者视图里，内嵌音频淡出做不到；直通失败时自动回原生放映、再回静态，并提示。播放结束后执行此项的“完成后动作”。大屏实时跟随预览未经原生放映验证，暂不在此显示；已有设置保持不变。",
                 DocumentFormat.Word => "编辑器窗口留在操作员屏幕，大屏显示其文档区域的画面。关闭实时同步后，修改只在点“更新大屏”时上屏。",
-                DocumentFormat.Spreadsheet => "表格不能直接播放，请另存为 PDF 后再加入流程。",
+                DocumentFormat.Spreadsheet => "表格不能直接播放，请另存为 PDF 后再加入活动。",
                 _ => "连续滚动按“每页用时”平滑滚动；单页模式按此间隔翻页。播放到结束页后执行此项的“完成后动作”。",
             },
             AutoSize = false, Size = new Size(360, _format == DocumentFormat.Presentation ? 96 : 48), Margin = new Padding(3, 6, 3, 3),

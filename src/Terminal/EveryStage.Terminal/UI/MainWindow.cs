@@ -11,7 +11,7 @@ using EveryStage.Terminal.UI.Panels;
 namespace EveryStage.Terminal.UI;
 
 /// <summary>
-/// PLANNING.md §8's operator-facing main window: a 72px icon rail (文件 / 流程 / 设备 / 设置) on the
+/// PLANNING.md §8's operator-facing main window: a 72px icon rail (文件 / 活动 / 设备 / 设置) on the
 /// left, the selected page in the middle, and the collapsible 「监看」 column on the right
 /// (<see cref="SharedPreviewDock"/>: Preview monitor, 投到大屏, what is on the extended display). The
 /// output status sits in the title bar. Shown on whatever display the operator is actually sitting at —
@@ -175,10 +175,10 @@ public sealed class MainWindow : GradientForm
         // composites through transparent WinForms children as a flat gray surface (not the design
         // palette), so no DWM blur here.
 
-        // 72px icon rail: 文件 / 流程 / 设备 / 设置. Output status lives in the title bar.
+        // 72px icon rail: 文件 / 活动 / 设备 / 设置. Output status lives in the title bar.
         var rail = new Panel { Dock = DockStyle.Left, BackColor = ModernUi.Rail };
         var filesButton = ModernUi.RailButton(NavIcon.Files, "文件");
-        var activitiesButton = ModernUi.RailButton(NavIcon.Activities, "流程");
+        var activitiesButton = ModernUi.RailButton(NavIcon.Activities, "活动");
         var devicesButton = ModernUi.RailButton(NavIcon.Devices, "设备");
         var settingsButton = ModernUi.RailButton(NavIcon.Settings, "设置");
         // 快捷键速查 (L-04): not a page nav item — it lives at the rail's bottom and opens a dialog.
@@ -213,7 +213,12 @@ public sealed class MainWindow : GradientForm
         // Collapses to a thin strip so the page can use the full width.
         _monitorColumn = new Panel { Dock = DockStyle.Right, BackColor = ModernUi.Rail };
         _monitorColumn.Paint += (_, e) => DrawEdge(e.Graphics, _monitorColumn, right: false);
-        _previewDock = new SharedPreviewDock(stateMachine) { Dock = DockStyle.Fill };
+        _previewDock = new SharedPreviewDock(stateMachine)
+        {
+            Dock = DockStyle.Fill, MasterVolume = settingsStore.Current.MasterVolumePercent / 100f
+        };
+        _savedMasterVolume = settingsStore.Current.MasterVolumePercent;
+        _previewDock.MasterVolumeCommitted += SaveMasterVolume;
         _expandMonitorButton = new RoundedActionButton { Text = "‹", Dock = DockStyle.Top, Visible = false };
         ModernUi.StyleButton(_expandMonitorButton);
         new ToolTip().SetToolTip(_expandMonitorButton, "展开监看栏");
@@ -545,7 +550,7 @@ public sealed class MainWindow : GradientForm
             Dock = DockStyle.Fill, AutoSize = false,
             Text = "欢迎使用 EveryStage。文件库还是空的、也还没有活动，可以按三步开始：\n"
                 + "1. 在「文件」页点「导入」，把图片、视频、文档等素材加入文件库；\n"
-                + "2. 在「流程」页新建活动，把文件加入活动并排好播放顺序；\n"
+                + "2. 在「活动」页新建活动，把文件加入活动并排好播放顺序；\n"
                 + "3. 选好扩展屏后即可播放，也可以等待投屏机连接投屏。",
         };
         ModernUi.SetForegroundRole(label, UiForegroundRole.Text);
@@ -783,7 +788,7 @@ public sealed class MainWindow : GradientForm
             finally { _panelHost.ResumeLayout(true); }
         }
 
-        // FL-03: the 流程 page's 「下一项」 controls live at the bottom of that page itself now,
+        // FL-03: the 活动 page's 「下一项」 controls live at the bottom of that page itself now,
         // so the monitor column no longer borrows them (and the monitors keep their full height).
         // SharedPreviewDock.SetRunControls stays as API — the self-tests use it — it just has
         // no production caller any more.
@@ -847,7 +852,7 @@ public sealed class MainWindow : GradientForm
     {
         int target = window ?? _previewDock.FreeWindow(forLocalPlayback: true);
         _previewDock.UseForLocalPlayback(target);
-        WindowEngine(target).RequestPlay(file, PlaybackTrigger.ManualSkip);
+        WindowEngine(target).RequestPlay(_filesPanel.LibrarySnapshot(file), PlaybackTrigger.ManualSkip);
     }
 
     /// <summary>The 投屏 click (单击 or 双击, 设置 · 投屏键): straight onto the big screen; the window that
@@ -855,8 +860,8 @@ public sealed class MainWindow : GradientForm
     /// With only the main display it plays in a window instead.</summary>
     private async void CastFile(MediaFile file)
     {
-        await CastSnapshotAsync(new PlaybackEngine.Snapshot(file, null, -1, TimeSpan.Zero, false),
-            engine => engine.RequestPlay(file, PlaybackTrigger.ManualSkip));
+        var snapshot = _filesPanel.LibrarySnapshot(file);
+        await CastSnapshotAsync(snapshot, engine => engine.RequestPlay(snapshot, PlaybackTrigger.ManualSkip));
     }
 
     private async Task<bool> CastSnapshotAsync(PlaybackEngine.Snapshot snapshot, Action<PlaybackEngine> playLocally)
@@ -930,7 +935,7 @@ public sealed class MainWindow : GradientForm
         engine.StateChanged += OnState;
     }
 
-    /// <summary>流程 「下一项 ▶」 / double-click / space: put this item on the big screen, continuing the
+    /// <summary>活动 「下一项 ▶」 / double-click / space: put this item on the big screen, continuing the
     /// section from there. Without an extended display it plays in Preview instead.</summary>
     private async void RunActivityItem(Activity activity, int index)
     {
@@ -1256,10 +1261,30 @@ public sealed class MainWindow : GradientForm
         if (RemoveFileFromLibrary(libraryEntry)) _preview.Stop();
     }
 
+    private int _savedMasterVolume;
+
+    private void SaveMasterVolume(float gain)
+    {
+        var updated = _settingsStore.Current.Clone();
+        updated.MasterVolumePercent = (int)MathF.Round(100 * gain);
+        if (updated.MasterVolumePercent == _settingsStore.Current.MasterVolumePercent) return;
+        try { _settingsStore.Save(updated); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Keep the live gain, particularly a mute, even if persistence failed.
+            _toastStack.Show($"总音量已调整，但未保存：{DataDirectory.Describe(ex)}", ToastSeverity.Warning);
+        }
+    }
+
     private void OnSettingsChanged(AppSettings settings)
     {
+        if (settings.MasterVolumePercent != _savedMasterVolume)
+        {
+            _savedMasterVolume = settings.MasterVolumePercent;
+            _previewDock.MasterVolume = _savedMasterVolume / 100f;
+        }
         _library.DefaultCompletion = settings.DefaultCompletionAction;
-        ApplyTheme(settings.Theme);
+        if (settings.Theme != ModernUi.CurrentTheme) ApplyTheme(settings.Theme);
         _emergencyHotkey.Configure(settings.GlobalEmergencyStopEnabled, settings.HotkeyFor(HotkeyAction.EmergencyStopGlobal));
         _blackScreenHotkey.Configure(settings.GlobalFadeToBlackEnabled, settings.HotkeyFor(HotkeyAction.FadeToBlack));
     }

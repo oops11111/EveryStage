@@ -164,9 +164,9 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         Dock = DockStyle.Fill;
         EnsureAtLeastOneScenario();
 
-        // --- 页头：流程 · 方案 [▾] · N 个环节 …… ＋ 环节 · ＋ 添加文件 · ⋯ ---
+        // --- 页头：活动 · 方案 [▾] · N 个环节 …… ＋ 环节 · ＋ 添加文件 · ⋯ ---
         var header = new Panel { Dock = DockStyle.Top, Height = 48, BackColor = Color.Transparent };
-        var title = ModernUi.SetForegroundRole(new Label { Text = "流程", AutoSize = true, Font = new Font(ModernUi.UiFontSemibold, 15F), BackColor = Color.Transparent }, UiForegroundRole.Text);
+        var title = ModernUi.SetForegroundRole(new Label { Text = "活动", AutoSize = true, Font = new Font(ModernUi.UiFontSemibold, 15F), BackColor = Color.Transparent }, UiForegroundRole.Text);
         var scenarioLabel = ModernUi.SetForegroundRole(new Label { Text = "方案", AutoSize = true, BackColor = Color.Transparent }, UiForegroundRole.Muted);
         _scenarioCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
         ModernUi.StyleComboBox(_scenarioCombo);
@@ -214,7 +214,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         _toolTip.SetToolTip(moreButton, "方案：新建 / 保存 / 另存为 / 删除；全部展开或收起");
         _toolTip.SetToolTip(addFileButton, "从文件库添加到所选环节");
         _toolTip.SetToolTip(checkButton, "检查方案里每个文件是否存在、能否读取、格式是否支持（打开方案时也会自动检查）");
-        _toolTip.SetToolTip(_searchBox, "按文件名过滤流程，只显示命中的文件（Esc 清除；过滤不改数据）");
+        _toolTip.SetToolTip(_searchBox, "按文件名过滤活动，只显示命中的文件（Esc 清除；过滤不改数据）");
         _toolTip.SetToolTip(editMenuButton, "编辑选中的环节 / 文件（也可以右键点行，或按菜单键）");
         header.Controls.AddRange(new Control[] { title, scenarioLabel, _scenarioCombo, _activityCount, checkButton, addSectionButton, addFileButton, editMenuButton, moreButton, _searchBox });
 
@@ -413,7 +413,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         _activityRows.Resize += (_, _) => LayoutRows();
         _emptyState = ModernUi.SetForegroundRole(new Label
         {
-            Text = "这个方案还没有环节\r\n点右上角「＋ 环节」开始编排流程",
+            Text = "这个方案还没有环节\r\n点右上角「＋ 环节」开始编排活动",
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             BackColor = Color.Transparent, Visible = false,
         }, UiForegroundRole.Muted);
@@ -852,7 +852,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         UpdateCountLabel();
         _emptyState.Text = filtering && displayed == 0 && (scenario?.Activities.Count ?? 0) > 0
             ? $"没有匹配“{filter}”的文件"
-            : "这个方案还没有环节\r\n点右上角「＋ 环节」开始编排流程";
+            : "这个方案还没有环节\r\n点右上角「＋ 环节」开始编排活动";
         _emptyState.Visible = displayed == 0;
         _activityRows.Visible = displayed > 0;
         if (selectedTag != null && FindNode(selectedTag) is { } reselect) _tree.SelectedNode = reselect;

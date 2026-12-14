@@ -61,6 +61,29 @@ public sealed class AppSettings
 
     // --- 播放行为 ---
 
+    private int _masterVolumePercent = 100;
+    public int MasterVolumePercent
+    {
+        get => _masterVolumePercent;
+        set => _masterVolumePercent = Math.Clamp(value, 0, 100);
+    }
+
+    private ProgramVideoMode _programVideoScaleMode = ProgramVideoMode.Fit;
+    private int _programVideoScalePercent = 100;
+
+    /// <summary>Local video on the extended display only. Preview and device casts have their own sizing.</summary>
+    public ProgramVideoMode ProgramVideoScaleMode
+    {
+        get => _programVideoScaleMode;
+        set => _programVideoScaleMode = Enum.IsDefined(value) ? value : ProgramVideoMode.Fit;
+    }
+
+    public int ProgramVideoScalePercent
+    {
+        get => _programVideoScalePercent;
+        set => _programVideoScalePercent = Math.Clamp(value, 50, 100);
+    }
+
     /// <summary>Windows render endpoint ID; null follows the system default for newly opened audio.</summary>
     public string? AudioOutputDeviceId { get; set; }
 
@@ -167,6 +190,9 @@ public sealed class AppSettings
         return copy;
     }
 }
+
+/// <summary>Stored as the settings combo index. Preview-only FitWidth is excluded.</summary>
+public enum ProgramVideoMode { Fit = 0, Fill = 1, Stretch = 2 }
 
 /// <summary>PPT 翻页过场: 渐隐渐显 / 翻页效果 / 雨点浸润.</summary>
 public enum SlideTransitionEffect { Fade, PageTurn, RainSoak }

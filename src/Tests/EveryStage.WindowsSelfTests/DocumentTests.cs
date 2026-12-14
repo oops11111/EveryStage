@@ -447,12 +447,85 @@ internal static class DocumentTests
             Require(labels.SequenceEqual(new[] { "全部", "图片", "视频", "文档" })
                 && FindByTypeName(files, "AudioPlayerBar") == null, "File page still contains audio UI");
             Console.WriteLine("PASS: File library has four visual filters and no inline audio bar");
+            TestPlaybackCards(root, library, files);
+            TestOutputControls();
+            var outputSettings = settings.Current.Clone();
+            outputSettings.MasterVolumePercent = 35;
+            outputSettings.ProgramVideoScalePercent = 75;
+            outputSettings.ProgramVideoScaleMode = ProgramVideoMode.Fill;
+            settings.Save(outputSettings);
+            var restored = new SettingsStore(Path.Combine(root, "settings.json")).Current;
+            Require(restored.MasterVolumePercent == 35 && restored.ProgramVideoScalePercent == 75 &&
+                restored.ProgramVideoScaleMode == ProgramVideoMode.Fill, "Output settings did not persist.");
         }
         finally
         {
             SynchronizationContext.SetSynchronizationContext(previous);
             Directory.Delete(root, true);
         }
+    }
+
+    private static void TestPlaybackCards(string root, FileLibraryStore library, FilesPanel files)
+    {
+        string path = Path.Combine(root, "one.jpg");
+        using (var sample = new Bitmap(16, 16)) sample.Save(path, ImageFormat.Jpeg);
+        library.Import(path);
+        library.Import(Path.Combine(root, "two.jpg"));
+        files.Size = new Size(552, 400);
+        files.Refresh_();
+        var grid = (MediaGrid)FindByTypeName(files, "MediaGrid")!;
+        var first = grid.Items[0];
+        var second = grid.Items[1];
+        grid.SelectOnly(second);
+        int plays = 0;
+        files.FileClicked += _ => plays++;
+        files.TakeRequested += _ => plays++;
+        var tile = grid.CardBounds(0);
+        var click = new MouseEventArgs(MouseButtons.Left, 1, tile.Right - 14, tile.Top + 14, 0);
+        foreach (string method in new[] { "OnMouseDown", "OnMouseUp", "OnMouseDoubleClick" })
+            typeof(MediaGrid).GetMethod(method, System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.Invoke(grid, [click]);
+        Require(first.File.OnCompletion == CompletionAction.NextItem && grid.SelectedItems.Single() == second && plays == 0,
+            "Completion badge should switch mode without playing, taking or losing the selection.");
+        var snapshot = files.LibrarySnapshot(first.File);
+        Require(snapshot.Activity?.Files.SequenceEqual(new[] { first.File, second.File }) == true && snapshot.FileIndex == 0,
+            "Library Next lost the current grid order.");
+        files.ChangeFileCompletion(first.File);
+        Require(first.File.OnCompletion == CompletionAction.Loop, "Next did not cycle to Loop.");
+        files.ChangeFileCompletion(first.File);
+        var saved = new FileLibraryStore(Path.Combine(root, "files.json"));
+        Require(saved.Files.Single(f => f.Id == first.File.Id).OnCompletion == CompletionAction.Stop,
+            "Stop did not survive library reload.");
+        var group = FilesPanel.BuildPlaybackGroup("Test", PlayMode.GroupLoop, [second.File, first.File]);
+        var repository = new ScenarioRepository(Path.Combine(root, "group.json"));
+        repository.Save(new ScenarioStore { Scenarios = { new Scenario { Name = "Show", Activities = { group } } } });
+        var loaded = repository.Load().Scenarios.Single().Activities.Single();
+        Require(loaded.DefaultPlayMode == PlayMode.GroupLoop && loaded.Files.Count == 2 &&
+            loaded.Files[0].SourcePath == second.File.SourcePath && loaded.Files[1].Id != first.File.Id &&
+            loaded.Files.All(f => f.OnCompletion == CompletionAction.NextItem) && first.File.OnCompletion == CompletionAction.Stop,
+            "Playback group order, independence or mode did not survive saving.");
+        Console.WriteLine("PASS: completion badge hit, selection, ordered library queue and independent saved group");
+    }
+
+    private static void TestOutputControls()
+    {
+        foreach (var (mode, percent, x, y, width, height) in new[] {
+            (EveryStage.Rendering.VideoScaleMode.Fit, 80, 40, 60, 320, 180),
+            (EveryStage.Rendering.VideoScaleMode.Fill, 80, 40, 30, 320, 240),
+            (EveryStage.Rendering.VideoScaleMode.Stretch, 50, 100, 75, 200, 150) })
+        {
+            var (src, dst) = EveryStage.Rendering.SwapChainPresenter.ComputeRects(mode, 1920, 1080, 400, 300, percent);
+            Require((dst.Left, dst.Top, dst.Width, dst.Height) == (x, y, width, height)
+                && src.Width == (mode == EveryStage.Rendering.VideoScaleMode.Fill ? 1440 : 1920), "Incorrect scaled video rectangle");
+        }
+        var gain = typeof(EveryStage.Rendering.Audio.AudioPlaybackClock).GetMethod("ApplyGain",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var bytes = new byte[] { 1, 2, 0, 64, 0, 192, 3, 4 };
+        gain.Invoke(null, [bytes, 2, 4, 0.5f, 0.5f]);
+        Require(bytes.SequenceEqual(new byte[] { 1, 2, 0, 16, 0, 240, 3, 4 }), "PCM gain or offset incorrect");
+        gain.Invoke(null, [bytes, 2, 4, 1f, 0f]);
+        Require(bytes.SequenceEqual(new byte[] { 1, 2, 0, 0, 0, 0, 3, 4 }), "Master mute did not zero just the requested region");
+        Console.WriteLine("PASS: centered video scaling and master gain with simulated PCM");
     }
 
     private static void TestAudioOutputSettings(string directory)
@@ -1682,7 +1755,13 @@ internal static class DocumentTests
                 g.Clear(Color.FromArgb(30 + i * 20, 80 + i * 10, 160 - i * 10));
                 bitmap.Save(image, ImageFormat.Jpeg);
             }
-            library.Import(image);
+            var sample = library.Import(image)!;
+            sample.OnCompletion = (i % 3) switch
+            {
+                0 => CompletionAction.NextItem,
+                1 => CompletionAction.Loop,
+                _ => CompletionAction.Stop,
+            };
         }
         // A small run sheet, so the 流程 screenshots show sections, numbered rows and the 下一项 cue.
         var scenarios = (ScenarioStore)type.GetField("_scenarioStore", flags)!.GetValue(window)!;
@@ -1832,6 +1911,10 @@ internal static class DocumentTests
             Pump(150);
             if (window.Size != size)
                 Console.WriteLine($"INFO: Requested {size.Width}x{size.Height}, captured {window.Width}x{window.Height} (desktop limit)");
+            var volume = (Control)dock.GetType().GetField("_masterVolume", flags)!.GetValue(dock)!;
+            var presenterButton = (Control)dock.GetType().GetField("_presenterButton", flags)!.GetValue(dock)!;
+            Require(volume.Width > 0 && volume.Left >= 0 && !volume.Bounds.IntersectsWith(presenterButton.Bounds)
+                && !volume.Bounds.IntersectsWith(topRowButton.Bounds), "Master volume overlaps monitor buttons");
             Require(topRowButton.Bottom <= ((Control)dock).ClientSize.Height,
                 $"监看 column controls overflow at {size.Width}×{size.Height}.");
             foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light, AppTheme.Tech })

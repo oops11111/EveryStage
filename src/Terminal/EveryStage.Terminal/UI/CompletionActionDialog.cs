@@ -36,6 +36,7 @@ public sealed class CompletionActionDialog : Form
         _comboBox.Items.Add(new ComboItem(CompletionAction.HoldOnLastFrame, "停留等待（保持在最后一帧/最后画面）"));
         _comboBox.Items.Add(new ComboItem(CompletionAction.BlackScreen, "播完切黑"));
         _comboBox.Items.Add(new ComboItem(CompletionAction.MainKeyVisual, "播完回主 KV"));
+        _comboBox.Items.Add(new ComboItem(CompletionAction.Stop, "播放完后停止"));
         _comboBox.SelectedIndex = initialValue switch
         {
             CompletionAction.NextItem => 0,
@@ -43,6 +44,7 @@ public sealed class CompletionActionDialog : Form
             CompletionAction.HoldOnLastFrame => 2,
             CompletionAction.BlackScreen => 3,
             CompletionAction.MainKeyVisual => 4,
+            CompletionAction.Stop => 5,
             _ => 2,
         };
 

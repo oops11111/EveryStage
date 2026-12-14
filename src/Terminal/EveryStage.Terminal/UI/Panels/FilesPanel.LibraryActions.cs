@@ -41,7 +41,7 @@ public sealed partial class FilesPanel
         string prompt = files.Count == 1
             ? $"确定要从文件库中移除 \"{Path.GetFileName(files[0].SourcePath)}\" 吗？"
             : $"确定要从文件库中移除选中的 {files.Count} 个文件吗？";
-        const string copiesNote = "已经添加到流程里的副本不受影响——流程保存的是独立拷贝，不是对这个文件库条目的引用。";
+        const string copiesNote = "活动和播放组中的副本会保留。";
         bool stopOutput = false;
         var onAir = IsProgramLive?.Invoke() == true && ProgramFile?.Invoke() is { } live
             ? files.FirstOrDefault(f => SameFile(f, live)) : null;

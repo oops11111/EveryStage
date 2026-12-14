@@ -7,7 +7,7 @@ namespace EveryStage.Terminal.UI.Panels;
 
 public sealed partial class FilesPanel
 {
-    private const int CardGap = 12;
+    private const int CardGap = 10;
     private const int NameRowHeight = 20;
     private const int MetaRowHeight = 16;
 
@@ -18,149 +18,167 @@ public sealed partial class FilesPanel
     private static readonly Font CardNameFont = new(ModernUi.UiFont, 9.5F);
     private static readonly Font CardMetaFont = new(ModernUi.UiFont, 8F);
 
-    private readonly record struct CardGeometry(Rectangle Card, Rectangle Thumb, Rectangle Name, Rectangle Meta, Rectangle More);
+    private readonly record struct CardGeometry(Rectangle Thumb, Rectangle Name, Rectangle Meta,
+        Rectangle More, Rectangle Completion, int Inset);
 
-    /// <summary>Card geometry shared by painting (<see cref="DrawMediaCard"/>), the ⋯ hit test and
-    /// tile sizing, so they cannot drift apart.</summary>
-    private static CardGeometry CardLayout(Rectangle tile)
+    // The reference uses a 7:5 image and a footer roughly 30% of the card width.
+    // Keep two readable lines and a usable button even at the smallest size.
+    private CardGeometry CardLayout(Rectangle tile)
     {
-        var card = tile; // the grid keeps the gaps between cards
-        var thumb = new Rectangle(card.Left, card.Top, Math.Max(1, card.Width), Math.Max(1, card.Width * 10 / 16));
-        // Small cards (小 is 85 px) get tighter padding and a narrower ⋯ so the name keeps some room.
-        int pad = card.Width < 120 ? 5 : 9, moreWidth = card.Width < 120 ? 16 : 24;
-        var more = new Rectangle(card.Right - moreWidth - pad / 2, thumb.Bottom + 6, moreWidth, NameRowHeight);
-        var name = Rectangle.FromLTRB(card.Left + pad, more.Top, more.Left - 2, more.Bottom);
-        var meta = new Rectangle(card.Left + pad, name.Bottom, Math.Max(1, card.Width - 2 * pad), MetaRowHeight);
-        return new CardGeometry(card, thumb, name, meta, more);
+        bool small = tile.Width < S(120);
+        int pad = S(small ? 5 : 9);
+        int inset = S(small ? 3 : 6);
+        int button = Math.Clamp(tile.Width / 6, S(24), S(32));
+        int footer = Math.Max(S(NameRowHeight + MetaRowHeight + 6), tile.Width * 3 / 10);
+        int row = Math.Max(S(24), footer / 2);
+        var thumb = new Rectangle(tile.Left, tile.Top, tile.Width, tile.Width * 5 / 7);
+        var completion = new Rectangle(tile.Right - inset - button, tile.Top + inset, button, button);
+        var more = new Rectangle(tile.Right - button - inset / 2, thumb.Bottom, button, row);
+        var name = Rectangle.FromLTRB(tile.Left + pad, more.Top, more.Left, more.Bottom);
+        var meta = new Rectangle(name.Left, name.Bottom, tile.Width - 2 * pad, footer - row - S(1));
+        return new CardGeometry(thumb, name, meta, more, completion, inset);
     }
 
-    private static int TileHeightFor(int tileWidth) =>
-        CardLayout(new Rectangle(0, 0, tileWidth, 10_000)).Meta.Bottom + 8;
+    private int TileHeightFor(int tileWidth) =>
+        CardLayout(new Rectangle(0, 0, tileWidth, 0)).Meta.Bottom + S(1);
 
     private static bool SameFile(MediaFile a, MediaFile b) =>
         ReferenceEquals(a, b) || string.Equals(a.SourcePath, b.SourcePath, StringComparison.OrdinalIgnoreCase);
 
     private void DrawMediaCard(Graphics g, MediaGrid.Item item, Rectangle bounds)
     {
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         var layout = CardLayout(bounds);
-        bool selected = item.Selected;
-        var media = item.File;
-        bool inPreview = media != null && _playback is { State: not PlaybackChannelState.Idle, CurrentFile: { } current } && SameFile(media, current);
-        bool onProgram = media != null && ProgramFile?.Invoke() is { } programFile && SameFile(media, programFile);
-
-        // Card: surface fill; the border says where the file is — 大屏 (danger), 预览 (accent),
-        // selected (accent, thinner), otherwise a faint line.
-        var cardRect = layout.Card;
-        cardRect.Width -= 1;
-        cardRect.Height -= 1;
-        bool flashing = string.Equals(media?.SourcePath, _flashPath, StringComparison.OrdinalIgnoreCase) && _flashPath != null;
-        Color borderColor = onProgram || flashing ? ModernUi.Palette.ProgramBorder : inPreview ? ModernUi.Palette.Preview : selected ? ModernUi.Accent : ModernUi.Palette.IsHighContrast ? ModernUi.Border : Blend(ModernUi.Surface, ModernUi.Border, 0.45);
-        float borderWidth = flashing ? 3F : onProgram || inPreview ? 2F : selected ? 1.6F : 1F;
-        using (var path = RoundedCard(cardRect, 9))
-        {
-            using (var fill = new SolidBrush(selected && !ModernUi.Palette.IsHighContrast ? Blend(ModernUi.Surface, ModernUi.Accent, 0.10) : ModernUi.Surface))
-                g.FillPath(fill, path);
-
-            var state = g.Save();
-            g.SetClip(path);
-            var imageRect = layout.Thumb;
-            using (var imgBg = new SolidBrush(ModernUi.Palette.IsHighContrast ? SystemColors.Window : Color.FromArgb(20, 37, 58)))
-                g.FillRectangle(imgBg, imageRect);
-            if (_thumbnailByFileId.TryGetValue(item.File.Id.ToString(), out var image))
-            {
-                ThumbnailDrawing.DrawContained(g, image, imageRect);
-            }
-            g.Restore(state);
-
-            using var border = new Pen(borderColor, borderWidth);
-            if (ModernUi.Palette.IsHighContrast && inPreview && !onProgram && !flashing) border.DashStyle = DashStyle.Dash;
-            g.DrawPath(border, path);
-        }
-
         var thumb = layout.Thumb;
-        // Video: a translucent dark play disc in the middle of the thumbnail.
-        if (media is { Kind: MediaKind.Video })
-        {
-            int d = Math.Min(30, thumb.Height - 8);
-            var playCircle = new Rectangle(thumb.Left + (thumb.Width - d) / 2, thumb.Top + (thumb.Height - d) / 2, d, d);
-            using var playBrush = new SolidBrush(Color.FromArgb(110, 0, 0, 0));
-            g.FillEllipse(playBrush, playCircle);
-            using var triBrush = new SolidBrush(Color.White);
-            float cx = playCircle.Left + d / 2f + 1, cy = playCircle.Top + d / 2f, s = d * 0.2f;
-            g.FillPolygon(triBrush, new[] { new PointF(cx - s, cy - s * 1.2f), new PointF(cx - s, cy + s * 1.2f), new PointF(cx + s * 1.3f, cy) });
-        }
+        var media = item.File;
+        var palette = ModernUi.Palette;
+        bool contrast = palette.IsHighContrast;
+        bool hovered = _grid.IsHovered(item);
+        bool inPreview = _playback is { State: not PlaybackChannelState.Idle, CurrentFile: { } current } && SameFile(media, current);
+        bool onProgram = ProgramFile?.Invoke() is { } programFile && SameFile(media, programFile);
+        bool flashing = _flashPath != null && string.Equals(media.SourcePath, _flashPath, StringComparison.OrdinalIgnoreCase);
+        Color borderColor = onProgram || flashing ? palette.ProgramBorder : inPreview ? palette.Preview :
+            item.Selected || hovered ? ModernUi.Accent : ModernUi.Border;
+        float borderWidth = flashing ? S(3) : onProgram || inPreview || item.Selected ? S(2) : 1;
+        var card = new Rectangle(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+        using var path = RoundedCard(card, S(9));
+        Color surface = !contrast && (item.Selected || hovered)
+            ? Blend(ModernUi.Surface, ModernUi.Accent, item.Selected ? 0.18 : 0.08) : ModernUi.Surface;
+        using (var fill = new SolidBrush(surface)) g.FillPath(fill, path);
 
-        var badgeFont = CardBadgeFont;
-        // Type chip (JPG / MP4 / PPT / PDF / DOC …) bottom-left; 大屏 / 预览 tag top-left.
-        if (media != null)
+        var state = g.Save();
+        using (var frame = RoundedCard(thumb, S(9)))
         {
-            var (badgeText, badgeColor) = FileTypeBadge.For(media);
-            if (ModernUi.Palette.IsHighContrast) badgeColor = SystemColors.WindowText;
-            DrawChip(g, badgeText, badgeFont, new Point(thumb.Left + S(6), thumb.Bottom - S(6) - ChipHeight(badgeFont)), badgeColor, ModernUi.Palette.IsHighContrast ? SystemColors.Window : Color.White);
-        }
-        if (onProgram) DrawChip(g, "大屏", badgeFont, new Point(thumb.Left + S(6), thumb.Top + S(6)), ModernUi.Palette.DangerFill, ModernUi.Palette.DangerFillForeground);
-        else if (inPreview) DrawChip(g, "预览", badgeFont, new Point(thumb.Left + S(6), thumb.Top + S(6)), ModernUi.Palette.Preview, ModernUi.Palette.PreviewForeground);
-        if (item.Unavailable)
-        {
-            const string unavailable = "不可用";
-            int width = TextRenderer.MeasureText(unavailable, badgeFont, Size.Empty, TextFormatFlags.NoPadding).Width + S(10);
-            DrawChip(g, unavailable, badgeFont, new Point(thumb.Right - width - S(6), thumb.Top + S(6)),
-                ModernUi.Palette.IsHighContrast ? SystemColors.Highlight : ModernUi.Palette.DangerFill,
-                ModernUi.Palette.IsHighContrast ? SystemColors.HighlightText : ModernUi.Palette.DangerFillForeground);
-        }
-
-        if (!item.Unavailable && CardPlaybackProgress(media, onProgram ? ProgramPlayback?.Invoke() : inPreview ? _playback : null) is { } progress)
-        {
-            Color color = ModernUi.Palette.IsHighContrast ? SystemColors.Highlight : onProgram ? ModernUi.Palette.DangerFill : ModernUi.Palette.Preview;
-            Color ink = ModernUi.Palette.IsHighContrast ? SystemColors.HighlightText : onProgram ? ModernUi.Palette.DangerFillForeground : ModernUi.Palette.PreviewForeground;
-            if (progress.PageLabel is { } page)
+            g.SetClip(frame, CombineMode.Intersect);
+            using var background = new SolidBrush(contrast ? SystemColors.Window : Color.FromArgb(20, 37, 58));
+            g.FillRectangle(background, thumb);
+            if (_thumbnailByFileId.TryGetValue(media.Id.ToString(), out var image))
             {
-                int width = TextRenderer.MeasureText(page, badgeFont, Size.Empty, TextFormatFlags.NoPadding).Width + S(10);
-                DrawChip(g, page, badgeFont, new Point(thumb.Right - width - S(6), thumb.Bottom - S(6) - ChipHeight(badgeFont)), color, ink);
-            }
-            if (progress.Fraction is { } fraction)
-            {
-                var track = new Rectangle(thumb.Left + 1, thumb.Bottom - 4, Math.Max(1, thumb.Width - 2), 3);
-                using (var background = new SolidBrush(ModernUi.Palette.IsHighContrast ? SystemColors.Window : Color.FromArgb(160, 0, 0, 0))) g.FillRectangle(background, track);
-                using var foreground = new SolidBrush(color);
-                g.FillRectangle(foreground, track.Left, track.Top, (int)Math.Round(track.Width * fraction), track.Height);
+                // Fill the frame without stretching or changing the shared thumbnail cache.
+                float scale = Math.Max((float)thumb.Width / image.Width, (float)thumb.Height / image.Height);
+                float w = image.Width * scale, h = image.Height * scale;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(image, thumb.X + (thumb.Width - w) / 2, thumb.Y + (thumb.Height - h) / 2, w, h);
             }
         }
+        g.Restore(state);
 
-        // Name (with ⋯ on the same row) and the meta line (kind · size).
-        string name = Path.GetFileName(item.File.SourcePath);
-        TextRenderer.DrawText(g, name, CardNameFont, layout.Name, ModernUi.Text,
-            TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-        if (item.Meta.Length > 0)
-            TextRenderer.DrawText(g, item.Meta, CardMetaFont, layout.Meta,
-                item.Unavailable && !ModernUi.Palette.IsHighContrast ? ModernUi.Palette.Danger : ModernUi.Muted,
-                TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+        int inset = layout.Inset;
+        var (type, typeColor) = FileTypeBadge.For(media);
+        if (media.Kind == MediaKind.Video) typeColor = Color.FromArgb(104, 52, 214);
+        DrawChip(g, type, new Rectangle(thumb.Left + inset, thumb.Top + inset,
+            layout.Completion.Left - thumb.Left - 2 * inset, layout.Completion.Height),
+            contrast ? SystemColors.WindowText : typeColor, contrast ? SystemColors.Window : Color.White);
+        DrawCompletionBadge(g, layout.Completion, media.OnCompletion, _grid.IsHovered(item, MediaGrid.CardPart.Completion));
 
-        using (var dots = new SolidBrush(ModernUi.Muted))
+        var engine = onProgram ? ProgramPlayback?.Invoke() : inPreview ? _playback : null;
+        var progress = item.Unavailable ? null : CardPlaybackProgress(media, engine);
+        Color status = contrast ? SystemColors.Highlight : item.Unavailable || onProgram ? palette.DangerFill : palette.Preview;
+        Color ink = contrast ? SystemColors.HighlightText : item.Unavailable || onProgram ? palette.DangerFillForeground : palette.PreviewForeground;
+        var bottom = Rectangle.FromLTRB(thumb.Left + inset, layout.Completion.Bottom + S(2), thumb.Right - inset,
+            thumb.Bottom - Math.Max(inset, S(5)));
+        if (bottom.Height >= S(16))
         {
-            int dy = layout.More.Top + layout.More.Height / 2;
-            for (int i = -1; i <= 1; i++)
-                g.FillEllipse(dots, layout.More.Left + layout.More.Width / 2 + i * 5 - 1.5f, dy - 1.5f, 3.2f, 3.2f);
+            // Keep the playback label and time in disjoint regions, including at 小.
+            if (item.Unavailable || onProgram || inPreview)
+            {
+                string label = item.Unavailable ? "不可用" : onProgram ? "大屏" : "预览";
+                bottom.X += DrawChip(g, label, bottom, status, ink, bottomAlign: true) + S(3);
+                bottom.Width = thumb.Right - inset - bottom.X;
+            }
+            if (progress?.PageLabel is { } page)
+                DrawChip(g, page, bottom, status, ink, bottomAlign: true, rightAlign: true);
+            else if (!item.Unavailable && media.Kind == MediaKind.Video)
+            {
+                var duration = VideoDuration(media, engine) ?? VideoDuration(media, _playback);
+                string time = duration is { } value
+                    ? value.TotalHours >= 1 ? $"{(int)value.TotalHours}:{value:mm\\:ss}" : $"{value:mm\\:ss}"
+                    : "";
+                Color videoFill = contrast ? SystemColors.WindowText : Color.FromArgb(210, 4, 14, 29);
+                Color videoInk = contrast ? SystemColors.Window : Color.White;
+                if (DrawChip(g, time.Length == 0 ? "▶" : $"▶ {time}", bottom, videoFill, videoInk,
+                    bottomAlign: true, rightAlign: true) == 0 && time.Length > 0)
+                    DrawChip(g, time, bottom, videoFill, videoInk, bottomAlign: true, rightAlign: true);
+            }
         }
+        if (progress?.Fraction is { } fraction)
+        {
+            var track = new Rectangle(thumb.Left + inset, thumb.Bottom - S(4), thumb.Width - 2 * inset, S(3));
+            using var background = new SolidBrush(contrast ? SystemColors.Window : Color.FromArgb(160, 0, 0, 0));
+            g.FillRectangle(background, track);
+            using var foreground = new SolidBrush(status);
+            g.FillRectangle(foreground, track.Left, track.Top, (int)Math.Round(track.Width * fraction), track.Height);
+        }
+
+        const TextFormatFlags caption = TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(g, Path.GetFileName(media.SourcePath), CardNameFont, layout.Name, ModernUi.Text, caption);
+        TextRenderer.DrawText(g, item.Meta, CardMetaFont, layout.Meta,
+            item.Unavailable && !contrast ? palette.Danger : ModernUi.Muted, caption);
+
+        bool moreHot = _grid.IsHovered(item, MediaGrid.CardPart.More);
+        if (moreHot)
+        {
+            using var highlight = new SolidBrush(ModernUi.Accent);
+            using var button = RoundedCard(Rectangle.Inflate(layout.More, -S(2), -S(2)), S(5));
+            g.FillPath(highlight, button);
+        }
+        using var dots = new SolidBrush(moreHot ? ModernUi.AccentForeground : ModernUi.Muted);
+        float d = S(3);
+        for (int i = -1; i <= 1; i++)
+            g.FillEllipse(dots, layout.More.Left + (layout.More.Width - d) / 2 + i * S(5),
+                layout.More.Top + (layout.More.Height - d) / 2, d, d);
+
+        using var border = new Pen(borderColor, borderWidth);
+        if (contrast && inPreview && !onProgram && !flashing) border.DashStyle = DashStyle.Dash;
+        g.DrawPath(border, path);
+        if (item.Selected && (onProgram || inPreview || flashing || contrast))
+            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(bounds, S(2), S(2)), ModernUi.Text, ModernUi.Background);
     }
 
-    /// <summary>Badge height from the font, not a fixed 17 px: the font scales with DPI, so a fixed
-    /// height cut the badge text off at 125–150 %.</summary>
     private int S(int value) => LogicalToDeviceUnits(value);
 
-    private static int ChipHeight(Font font) => Math.Max(17, TextRenderer.MeasureText("大屏", font, Size.Empty, TextFormatFlags.NoPadding).Height + 5);
+    private static TimeSpan? VideoDuration(MediaFile file, PlaybackEngine? engine) =>
+        engine?.CurrentFile is { } current && SameFile(file, current) && engine.Duration is { Ticks: > 0 } duration
+            ? duration : null;
 
-    private static void DrawChip(Graphics g, string text, Font font, Point topLeft, Color fill, Color fore)
+    private int DrawChip(Graphics g, string text, Rectangle space, Color fill, Color fore,
+        bool bottomAlign = false, bool rightAlign = false)
     {
-        var size = TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding);
-        int height = ChipHeight(font);
-        var chip = new Rectangle(topLeft.X, topLeft.Y, size.Width + height * 10 / 17, height);
-        using (var path = RoundedCard(chip, Math.Max(4, height / 4)))
-        using (var brush = new SolidBrush(fill))
-            g.FillPath(brush, path);
-        TextRenderer.DrawText(g, text, font, chip, fore,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        var size = TextRenderer.MeasureText(g, text, CardBadgeFont, Size.Empty, flags);
+        if (space.Width < size.Width && rightAlign) return 0;
+        int width = Math.Min(space.Width, size.Width + S(9));
+        int height = Math.Min(space.Height, size.Height + S(5));
+        if (width <= 0 || height <= 0) return 0;
+        var chip = new Rectangle(rightAlign ? space.Right - width : space.Left,
+            bottomAlign ? space.Bottom - height : space.Top, width, height);
+        using var path = RoundedCard(chip, Math.Min(width, height) / 4);
+        using var brush = new SolidBrush(fill);
+        g.FillPath(brush, path);
+        TextRenderer.DrawText(g, text, CardBadgeFont, chip, fore,
+            flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        return width;
     }
     internal readonly record struct CardProgress(double? Fraction, string? PageLabel);
 

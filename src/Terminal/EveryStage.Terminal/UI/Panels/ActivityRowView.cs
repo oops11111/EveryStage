@@ -263,7 +263,7 @@ internal sealed class ActivityRowView : Control
         var nameRect = new Rectangle(numberRect.Left + S(22), cy - S(12), nameWidth, S(24));
         TextRenderer.DrawText(g, _activity.Name, SectionFont, nameRect, sectionSelected ? ModernUi.AccentText : ModernUi.Text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        string meta = $"{nodes.Count} 项 · {(_activity.DefaultPlayMode == PlayMode.SequentialAuto ? "顺序自动" : "手动点选")}"
+        string meta = $"{nodes.Count} 项 · {_activity.DefaultPlayMode.Label()}"
             + (_host.MusicCueText(_activity) is { } cue ? " · " + cue : "")
             + (_activity.IsCollapsed ? " · 已收起" : "");
         int metaWidth = TextRenderer.MeasureText(meta, BodyFont).Width;
@@ -533,6 +533,7 @@ internal sealed class ActivityRowView : Control
         return file.OnCompletion switch
         {
             CompletionAction.Loop => "循环",
+            CompletionAction.Stop => "停止",
             CompletionAction.HoldOnLastFrame => "停留",
             CompletionAction.BlackScreen => "切黑",
             CompletionAction.MainKeyVisual => "回主 KV",

@@ -25,11 +25,11 @@ internal static class ActivityPlaybackTests
         try
         {
             foreach (string test in new[] { "reorder", "removed", "decline", "manual-declined",
-                "loop-failure", "hold", "auto", "boundary", "manual", "manual-mode", "declined-auto" })
+                "loop-failure", "hold", "auto", "boundary", "manual", "manual-mode", "declined-auto", "stop", "group-once", "group-loop", "group-next", "group-manual" })
                 RunCase(root, test);
         }
         finally { Directory.Delete(root, recursive: true); }
-        Console.WriteLine("PASS: activity restore, declined navigation, loop failure and automatic boundaries");
+        Console.WriteLine("PASS: activity restore, declined navigation, stop, group repeat and automatic boundaries");
     }
 
     private static void RunCase(string root, string test)
@@ -65,6 +65,25 @@ internal static class ActivityPlaybackTests
         bool ok;
         switch (test)
         {
+            case "stop":
+            case "group-once":
+                current.DefaultPlayMode = PlayMode.GroupOnce;
+                if (test == "stop") current.Files.Add(b);
+                Complete(test == "stop" ? CompletionAction.Stop : CompletionAction.NextItem);
+                ok = engine.CurrentFile == null && engine.State == PlaybackChannelState.Idle && machine.State == OutputState.Idle;
+                break;
+            case "group-next":
+            case "group-loop":
+                current.DefaultPlayMode = test == "group-next" ? PlayMode.GroupOnce : PlayMode.GroupLoop;
+                if (test == "group-next") current.Files.Add(b);
+                else current.Files.Insert(0, b);
+                Complete(CompletionAction.NextItem);
+                ok = engine.CurrentActivity == current && engine.CurrentFile == b;
+                break;
+            case "group-manual":
+                current.DefaultPlayMode = PlayMode.GroupLoop;
+                ok = !engine.NextManual() && engine.CurrentFile == a;
+                break;
             case "reorder":
                 ok = engine.CurrentActivity == current && engine.CaptureSnapshot()?.FileIndex == 1;
                 break;

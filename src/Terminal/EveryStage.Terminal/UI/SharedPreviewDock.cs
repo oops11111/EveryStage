@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using EveryStage.Rendering;
+using EveryStage.Rendering.Audio;
 using EveryStage.Terminal.Data;
 using EveryStage.Terminal.Display;
 using EveryStage.Terminal.Playback;
@@ -10,7 +11,7 @@ namespace EveryStage.Terminal.UI;
 /// <summary>
 /// 「监看」— the right-hand column beside every main page.
 ///
-/// Top row: 「演讲者视图」 and 「收起」 — the big screen's status, 「停止输出」 and 「黑场」 live
+/// Top row: 「总音量」, 「演讲者视图」 and 「收起」 — the big screen's status, 「停止输出」 and 「黑场」 live
 /// in the title bar. Below it two identical monitor windows whose
 /// captions name their role and path (DEV-19/DEV-22: 播出窗·PGM / 预览窗·PVW, plus 原生/静态/静态（已降级）).
 /// Each window has its own preview engine and the same compact transport, and either plays
@@ -75,6 +76,9 @@ internal sealed class SharedPreviewDock : Panel
     private const string IconFont = "Segoe MDL2 Assets";
 
     private readonly OutputStateMachine _stateMachine;
+    private readonly Label _volumeLabel;
+    private readonly MediaTrack _masterVolume;
+    private readonly Label _volumePercent;
     private readonly RoundedActionButton _presenterButton;
     private readonly RoundedActionButton _collapseButton;
     private readonly MonitorWindow[] _windows;
@@ -116,6 +120,24 @@ internal sealed class SharedPreviewDock : Panel
 
     /// <summary>The bottom window's surface (MainWindow builds the second preview engine on it).</summary>
     public PreviewSurface SecondSurface => _windows[1].Surface;
+
+    /// <summary>Terminal output gain, 0..1. Restoring a saved level does not trigger a save.</summary>
+    public float MasterVolume
+    {
+        get => AudioPlaybackClock.MasterVolume;
+        set
+        {
+            // Match the readout exactly, especially at 0% after repeated keyboard steps.
+            int percent = float.IsFinite(value) ? (int)MathF.Round(Math.Clamp(value, 0f, 1f) * 100) : 0;
+            AudioPlaybackClock.MasterVolume = percent / 100f;
+            _masterVolume.Value = MasterVolume;
+            _volumePercent.Text = $"{percent}%";
+            _masterVolume.AccessibleName = $"总音量 {_volumePercent.Text}";
+        }
+    }
+
+    /// <summary>Raised once on mouse release or a keyboard step, for optional persistence.</summary>
+    public event Action<float>? MasterVolumeCommitted;
 
     /// <summary>A window's own cast button was pressed: put that window's content on air. The
     /// int is the window index, the bool is fromStart — true casts from the head
@@ -162,8 +184,28 @@ internal sealed class SharedPreviewDock : Panel
         BackColor = Color.Transparent;
         DoubleBuffered = true;
 
-        // Top row: 演讲者视图 · 收起. The big-screen status, the stop button and the
+        // Top row: 总音量 · 演讲者视图 · 收起. The big-screen status, the stop button and the
         // 黑场 button live in the title bar now; this column no longer repeats them.
+        _volumeLabel = ModernUi.SetForegroundRole(new Label
+        {
+            Text = "总音量", Font = new Font(ModernUi.UiFont, 8.5F), TextAlign = ContentAlignment.MiddleLeft,
+        }, UiForegroundRole.Text);
+        _volumePercent = ModernUi.SetForegroundRole(new Label
+        {
+            Font = new Font(ModernUi.UiFont, 8.5F), TextAlign = ContentAlignment.MiddleRight,
+        }, UiForegroundRole.Muted);
+        _masterVolume = new MediaTrack();
+        MasterVolume = AudioPlaybackClock.MasterVolume;
+        _masterVolume.ValueChanging += value => MasterVolume = value;
+        _masterVolume.ValueCommitted += value =>
+        {
+            MasterVolume = value;
+            MasterVolumeCommitted?.Invoke(MasterVolume);
+        };
+        const string volumeTip = "调节 EveryStage 总音量（播出、背景音乐、预览和设备来投），不改变系统音量";
+        _toolTip.SetToolTip(_volumeLabel, volumeTip);
+        _toolTip.SetToolTip(_masterVolume, volumeTip);
+        _toolTip.SetToolTip(_volumePercent, volumeTip);
         _presenterButton = TextButton("演讲者视图", "打开演讲者视图（需有正在放映的演示文稿）");
         _presenterButton.Font = new Font(ModernUi.UiFont, 8.5F);
         _presenterButton.AccessibleName = "打开演讲者视图";
@@ -186,7 +228,7 @@ internal sealed class SharedPreviewDock : Panel
         presenterMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null;
         _presenterButton.ContextMenuStrip = presenterMenu;
 
-        Controls.AddRange(new Control[] { _presenterButton, _collapseButton, _deviceCard.Card });
+        Controls.AddRange(new Control[] { _volumeLabel, _masterVolume, _volumePercent, _presenterButton, _collapseButton, _deviceCard.Card });
         foreach (var window in _windows) window.AddTo(this);
 
         _timer = new System.Windows.Forms.Timer { Interval = 200 };
@@ -295,6 +337,31 @@ internal sealed class SharedPreviewDock : Panel
         PerformLayout();
     }
 
+    private int LayoutHeader(Rectangle area, int button)
+    {
+        int S(int v) => LogicalToDeviceUnits(v);
+        // Keep a useful drag range as the column narrows. Drop the readout first, then
+        // give the volume controls their own row and reserve that height above the monitors.
+        int gap = Math.Min(S(6), area.Width / 3);
+        int collapseWidth = Math.Min(S(64), (area.Width - gap) / 2);
+        int presenterWidth = Math.Min(S(76), area.Width - gap - collapseWidth);
+        int available = area.Width - collapseWidth - presenterWidth - 2 * gap;
+        bool wrap = available < S(104);
+        int buttonsTop = area.Top + (wrap ? button + gap : 0);
+        _collapseButton.Bounds = new Rectangle(area.Right - collapseWidth, buttonsTop, collapseWidth, button);
+        _presenterButton.Bounds = new Rectangle(_collapseButton.Left - gap - presenterWidth, buttonsTop, presenterWidth, button);
+
+        int width = wrap ? area.Width : available;
+        int label = width >= S(90) ? S(46) : 0;
+        int percent = width >= S(150) ? S(44) : 0;
+        _volumeLabel.Visible = label > 0;
+        _volumePercent.Visible = percent > 0;
+        _volumeLabel.Bounds = new Rectangle(area.Left, area.Top, label, button);
+        _masterVolume.Bounds = new Rectangle(area.Left + label, area.Top, width - label - percent, button);
+        _volumePercent.Bounds = new Rectangle(area.Left + width - percent, area.Top, percent, button);
+        return buttonsTop + button - area.Top;
+    }
+
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
@@ -313,7 +380,8 @@ internal sealed class SharedPreviewDock : Panel
         // them to this column. The term stays because SetRunControls is still API (the
         // self-tests embed their own controls through it) and the formula must stay correct
         // for them; in production the monitors get the full height back.
-        int fixedHeight = button + gap                                   // top row
+        int headerHeight = LayoutHeader(area, button);
+        int fixedHeight = headerHeight + gap                             // top row
             + windowChrome * 2 + gap                                     // captions + transports + cast rows
             + documentHeight
             + (deviceHeight > 0 ? deviceHeight + gap : 0)
@@ -355,11 +423,7 @@ internal sealed class SharedPreviewDock : Panel
         }
         int first = Math.Min(fullMonitor, monitorsTotal / 2), second = Math.Min(fullMonitor, monitorsTotal - first);
 
-        int y = area.Top;
-        int collapseWidth = S(64), presenterWidth = S(76);
-        _collapseButton.Bounds = new Rectangle(area.Right - collapseWidth, y, collapseWidth, button);
-        _presenterButton.Bounds = new Rectangle(_collapseButton.Left - S(6) - presenterWidth, y, presenterWidth, button);
-        y += button + gap;
+        int y = area.Top + headerHeight + gap;
 
         y = _windows[0].Layout(x, y, w, first, S);
         if (_documentBar != null && _documentBarShown && _documentBarWindow == 0)

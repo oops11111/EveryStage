@@ -44,7 +44,7 @@ public sealed partial class ActivitiesPanel
             TextRenderer.DrawText(g, activity.Name, titleFont,
                 new Rectangle(number.Right + 12, row.Top + 8, row.Width - 190, 22), ModernUi.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            string mode = activity.DefaultPlayMode == PlayMode.SequentialAuto ? "顺序自动" : "手动点选";
+            string mode = activity.DefaultPlayMode.Label();
             TextRenderer.DrawText(g, $"{activity.Files.Count} 个文件 · {mode}", Font,
                 new Rectangle(number.Right + 12, row.Top + 30, row.Width - 190, 18), ModernUi.Muted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);

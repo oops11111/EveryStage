@@ -68,7 +68,10 @@ public sealed class PlayModeDialog : Form
         };
         _comboBox.Items.Add(new ComboItem(PlayMode.SequentialAuto, "顺序自动播放"));
         _comboBox.Items.Add(new ComboItem(PlayMode.ManualSelect, "手动点选"));
-        _comboBox.SelectedIndex = (initialValue ?? PlayMode.SequentialAuto) == PlayMode.SequentialAuto ? 0 : 1;
+        if (!allowInherit)
+            foreach (var mode in new[] { PlayMode.GroupOnce, PlayMode.GroupLoop })
+                _comboBox.Items.Add(new ComboItem(mode, mode.Label()));
+        _comboBox.SelectedIndex = Math.Clamp((int)(initialValue ?? PlayMode.SequentialAuto), 0, _comboBox.Items.Count - 1);
 
         if (_overrideCheckbox != null)
             _overrideCheckbox.CheckedChanged += (_, _) => _comboBox.Enabled = _overrideCheckbox.Checked;

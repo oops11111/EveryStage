@@ -248,6 +248,8 @@ public sealed partial class ActivitiesPanel
         _detailActivityPlayModeCombo.Dock = DockStyle.Fill;
         ModernUi.StyleComboBox(_detailActivityPlayModeCombo);
         FillPlayModeItems(_detailActivityPlayModeCombo);
+        foreach (var mode in new[] { PlayMode.GroupOnce, PlayMode.GroupLoop })
+            _detailActivityPlayModeCombo.Items.Add(new DetailItem<PlayMode>(mode, mode.Label()));
         _detailActivityPlayModeCombo.SelectedIndexChanged += (_, _) => CommitDetailActivityPlayMode();
         ConfigureGroup(_detailActivityPlayModeGroup);
         _detailActivityPlayModeGroup.Controls.Add(PromptLabel("播放方式："));
@@ -276,6 +278,7 @@ public sealed partial class ActivitiesPanel
         _detailCompletionCombo.Items.Add(new DetailItem<CompletionAction>(CompletionAction.HoldOnLastFrame, "停留等待（保持在最后一帧/最后画面）"));
         _detailCompletionCombo.Items.Add(new DetailItem<CompletionAction>(CompletionAction.BlackScreen, "播完切黑"));
         _detailCompletionCombo.Items.Add(new DetailItem<CompletionAction>(CompletionAction.MainKeyVisual, "播完回主 KV"));
+        _detailCompletionCombo.Items.Add(new DetailItem<CompletionAction>(CompletionAction.Stop, "播放完后停止"));
         _detailCompletionCombo.SelectedIndexChanged += (_, _) => CommitDetailCompletionAction();
         _detailCompletionNote.AutoSize = false;
         _detailCompletionNote.Width = 256;

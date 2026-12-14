@@ -14,6 +14,11 @@ namespace EveryStage.Terminal.UI.Panels;
 /// </summary>
 internal sealed class MediaGrid : Control
 {
+    internal enum CardPart { Body, Completion, More }
+    internal Func<Rectangle, Point, CardPart>? PartAt { get; set; }
+    internal Func<MediaFile, string>? CompletionHint { get; set; }
+    internal event Action<MediaFile>? CompletionRequested;
+
     public sealed class Item
     {
         public required MediaFile File { get; init; }
@@ -41,6 +46,8 @@ internal sealed class MediaGrid : Control
     private int _anchor = -1;          // Shift+click range start
     private int _focus = -1;           // keyboard position
     private Item? _hoverItem;
+    private CardPart _hoverPart;
+    private CardPart _pressedPart;
     private Point _mouseDown;
     private Item? _pressed;
     private bool _dragging;
@@ -95,7 +102,14 @@ internal sealed class MediaGrid : Control
         TabStop = true;
         BackColor = ModernUi.Background;
         _scrollBar.Dock = DockStyle.Right;
-        _scrollBar.Scroll += (_, _) => { _scroll = _scrollBar.Value; Invalidate(); ViewportChanged?.Invoke(); };
+        _scrollBar.ValueChanged += (_, _) =>
+        {
+            if (_scroll == _scrollBar.Value) return;
+            _scroll = _scrollBar.Value;
+            RefreshHover();
+            Invalidate();
+            ViewportChanged?.Invoke();
+        };
         Controls.Add(_scrollBar);
         _autoScroll.Tick += (_, _) => AutoScrollStep();
         AccessibleName = "文件库";
@@ -141,9 +155,11 @@ internal sealed class MediaGrid : Control
             item.Selected = selected.Contains(item.File.Id);
             list.Add(item);
         }
+        var focusedId = _focus >= 0 ? _items[_focus].File.Id : (Guid?)null;
         _items = list;
-        _hoverItem = null;
-        _anchor = _focus = -1;
+        _pressed = null;
+        _anchor = _focus = focusedId.HasValue ? list.FindIndex(i => i.File.Id == focusedId) : -1;
+        DescribeFocus();
         Relayout();
     }
 
@@ -151,6 +167,7 @@ internal sealed class MediaGrid : Control
     {
         foreach (var i in _items) i.Selected = ReferenceEquals(i, item);
         _anchor = _focus = item == null ? -1 : _items.IndexOf(item);
+        DescribeFocus();
         Invalidate();
         SelectionChanged?.Invoke();
     }
@@ -184,6 +201,7 @@ internal sealed class MediaGrid : Control
         _scrollBar.SmallChange = Math.Max(1, _tileHeight / 3);
         _scrollBar.Maximum = Math.Max(0, ContentHeight - 1);
         _scrollBar.Value = Math.Min(_scroll, Math.Max(0, _scrollBar.Maximum - _scrollBar.LargeChange + 1));
+        RefreshHover();
         Invalidate();
         ViewportChanged?.Invoke();
 
@@ -206,16 +224,19 @@ internal sealed class MediaGrid : Control
         return new Rectangle(x, gap + row * (_tileHeight + gap) - _scroll, _cardWidth, _tileHeight);
     }
 
-    public Item? ItemAt(Point p)
+    public Item? ItemAt(Point p) => HitTest(p).Item;
+
+    private (Item? Item, int Index, CardPart Part) HitTest(Point p)
     {
+        if (!ClientRectangle.Contains(p) || p.X >= ViewWidth) return (null, -1, CardPart.Body);
         var items = _items;
         for (int i = FirstVisible(); i < items.Count; i++)
         {
             var bounds = CardBounds(i);
             if (bounds.Top > ClientSize.Height) break;
-            if (bounds.Contains(p)) return items[i];
+            if (bounds.Contains(p)) return (items[i], i, PartAt?.Invoke(bounds, p) ?? CardPart.Body);
         }
-        return null;
+        return (null, -1, CardPart.Body);
     }
 
     private int FirstVisible() => Math.Max(0, (_scroll - S(Gap)) / Math.Max(1, _tileHeight + S(Gap)) * _columns);
@@ -236,6 +257,7 @@ internal sealed class MediaGrid : Control
         if (value == _scroll) return;
         _scroll = value;
         if (_scrollBar.Visible) _scrollBar.Value = Math.Min(_scroll, Math.Max(0, _scrollBar.Maximum - _scrollBar.LargeChange + 1));
+        RefreshHover();
         Invalidate();
         ViewportChanged?.Invoke();
     }
@@ -312,7 +334,7 @@ internal sealed class MediaGrid : Control
     {
         base.OnMouseDown(e);
         Focus();
-        var item = ItemAt(e.Location);
+        var (item, index, part) = HitTest(e.Location);
         if (e.Button == MouseButtons.Right)
         {
             if (item != null && !item.Selected) SelectOnly(item);
@@ -320,16 +342,17 @@ internal sealed class MediaGrid : Control
             return;
         }
         if (e.Button != MouseButtons.Left) return;
+        _pressed = null;
         if (item == null)
         {
             if ((ModifierKeys & (Keys.Control | Keys.Shift)) == 0) SelectOnly(null);
             return;
         }
-        int index = _items.IndexOf(item);
         if ((ModifierKeys & Keys.Control) != 0)
         {
             item.Selected = !item.Selected;
             _anchor = _focus = index;
+            DescribeFocus();
             Invalidate();
             SelectionChanged?.Invoke();
             return;
@@ -339,13 +362,21 @@ internal sealed class MediaGrid : Control
             int from = Math.Min(_anchor, index), to = Math.Max(_anchor, index);
             for (int i = 0; i < _items.Count; i++) _items[i].Selected = i >= from && i <= to;
             _focus = index;
+            DescribeFocus();
             Invalidate();
             SelectionChanged?.Invoke();
             return;
         }
+        // A completion button edits just its own file, even during a multi-selection.
+        _pressedPart = part;
+        if (part == CardPart.Completion)
+        {
+            _pressed = item;
+            return;
+        }
         // A press on an already selected card keeps the multi-selection (it may be dragged as a group).
         if (!item.Selected) SelectOnly(item);
-        else { _anchor = _focus = index; }
+        else { _anchor = _focus = index; DescribeFocus(); }
         _pressed = item;
         _mouseDown = e.Location;
     }
@@ -353,14 +384,8 @@ internal sealed class MediaGrid : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        var hover = ItemAt(e.Location);
-        if (!ReferenceEquals(hover, _hoverItem))
-        {
-            _hoverItem = hover;
-            _toolTip.SetToolTip(this, hover?.ToolTip ?? "");
-            Invalidate();
-        }
-        if (_pressed == null || e.Button != MouseButtons.Left) return;
+        if (!_dragging) UpdateHover(e.Location);
+        if (_pressed == null || _pressedPart != CardPart.Body || e.Button != MouseButtons.Left) return;
         if (!_dragging)
         {
             var size = SystemInformation.DragSize;
@@ -441,27 +466,74 @@ internal sealed class MediaGrid : Control
             if (moving.Count > 0 && insert >= 0) ReorderRequested?.Invoke(moving, before);
             return;
         }
-        if (pressed != null && e.Button == MouseButtons.Left && ReferenceEquals(ItemAt(e.Location), pressed)
-            && (ModifierKeys & (Keys.Control | Keys.Shift)) == 0)
+        if (pressed == null || e.Button != MouseButtons.Left || (ModifierKeys & (Keys.Control | Keys.Shift)) != 0) return;
+        var (item, index, part) = HitTest(e.Location);
+        if (!ReferenceEquals(pressed, item) || part != _pressedPart) return;
+        if (part == CardPart.Completion)
         {
-            if (pressed.Selected && SelectedItems.Count > 1) SelectOnly(pressed);
-            ItemClicked?.Invoke(pressed, e);
+            _focus = index;
+            RequestCompletion(pressed);
+            return;
         }
+        if (part == CardPart.Body && pressed.Selected && SelectedItems.Count > 1) SelectOnly(pressed);
+        if (part == CardPart.More) ContextMenuRequested?.Invoke(pressed, e.Location);
+        else ItemClicked?.Invoke(pressed, e);
     }
 
     protected override void OnMouseDoubleClick(MouseEventArgs e)
     {
         base.OnMouseDoubleClick(e);
-        if (e.Button == MouseButtons.Left && ItemAt(e.Location) is { } item) ItemDoubleClicked?.Invoke(item, e);
+        var (item, _, part) = HitTest(e.Location);
+        if (e.Button == MouseButtons.Left && item != null && part == CardPart.Body && _pressedPart == part
+            && (ModifierKeys & (Keys.Control | Keys.Shift)) == 0) ItemDoubleClicked?.Invoke(item, e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverItem != null) { _hoverItem = null; Invalidate(); }
+        UpdateHover(new Point(-1, -1));
     }
 
     public bool IsHovered(Item item) => ReferenceEquals(item, _hoverItem);
+    internal bool IsHovered(Item item, CardPart part) => IsHovered(item) && _hoverPart == part;
+
+    private void RefreshHover()
+    {
+        if (_hoverItem != null && IsHandleCreated && !_dragging) UpdateHover(PointToClient(MousePosition), true);
+    }
+
+    private void UpdateHover(Point point, bool refresh = false)
+    {
+        var (item, _, part) = HitTest(point);
+        if (!refresh && ReferenceEquals(item, _hoverItem) && _hoverPart == part) return;
+        _hoverItem = item;
+        _hoverPart = part;
+        if (!_dragging) Cursor = part == CardPart.Body ? Cursors.Default : Cursors.Hand;
+        _toolTip.SetToolTip(this, item == null ? "" : part switch
+        {
+            CardPart.Completion => CompletionHint?.Invoke(item.File) ?? "",
+            CardPart.More => "更多操作 (Shift+F10)",
+            _ => item.ToolTip,
+        });
+        Invalidate();
+    }
+
+    private void DescribeFocus()
+    {
+        if (CompletionHint == null) return;
+        AccessibleDescription = _focus < 0 ? "方向键选择文件，Ctrl+L 切换播完后动作" :
+            $"{Path.GetFileName(_items[_focus].File.SourcePath)}，{CompletionHint(_items[_focus].File)}";
+        if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.DescriptionChange, -1);
+    }
+
+    private void RequestCompletion(Item item)
+    {
+        CompletionRequested?.Invoke(item.File);
+        if (IsDisposed) return;
+        DescribeFocus();
+        RefreshHover();
+        Invalidate();
+    }
 
     // ── Keyboard ─────────────────────────────────────────────────────────────────────────────────
 
@@ -474,6 +546,12 @@ internal sealed class MediaGrid : Control
     {
         base.OnKeyDown(e);
         if (_items.Count == 0) return;
+        if (e.KeyData == (Keys.Control | Keys.L) && _focus >= 0 && CompletionRequested != null)
+        {
+            RequestCompletion(_items[_focus]);
+            e.SuppressKeyPress = true;
+            return;
+        }
         if (e.KeyCode == Keys.A && e.Control)
         {
             foreach (var item in _items) item.Selected = true;
@@ -531,6 +609,7 @@ internal sealed class MediaGrid : Control
             int from = Math.Min(_anchor, next), to = Math.Max(_anchor, next);
             for (int i = 0; i < _items.Count; i++) _items[i].Selected = i >= from && i <= to;
             _focus = next;
+            DescribeFocus();
             Invalidate();
             SelectionChanged?.Invoke();
         }

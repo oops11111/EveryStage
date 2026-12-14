@@ -76,13 +76,12 @@ public sealed class SwapChainPresenter : IDisposable
     private bool _brightnessApplied;
     private int _brightnessAppliedLevel;
 
-    // Render-target view over the current back buffer, created lazily on the first blackout
-    // present and dropped on every Resize (the back buffer is recreated there). Clearing through
-    // it is how a solid-black frame is presented without a decoded texture (paused picture).
+    // Shared by blackout and border clears. Resize drops it with the back buffer.
     private ID3D11RenderTargetView? _blackoutView;
 
     /// <summary>Applied on every <see cref="PresentFrame"/>; safe to change between frames.</summary>
     public VideoScaleMode ScaleMode { get; set; } = VideoScaleMode.Stretch;
+    public int ScalePercent { get; set; } = 100;
 
     public SwapChainPresenter(D3D11Device gpu, IntPtr hwnd, int width, int height, bool waitForFrame = false)
     {
@@ -226,7 +225,11 @@ public sealed class SwapChainPresenter : IDisposable
             InputSurface = inputView,
         };
 
-        var (sourceRect, destRect) = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight);
+        var (sourceRect, destRect) = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight, ScalePercent);
+        // FlipDiscard gives no guarantee about prior contents. Clear each bordered frame
+        // before the blit, without presenting an intermediate black frame. Leave Preview alone.
+        if (ScaleMode != VideoScaleMode.FitWidth && (destRect.Width < _outputWidth || destRect.Height < _outputHeight))
+            ClearBackBuffer();
         _videoContext.VideoProcessorSetStreamSourceRect(_processor!, 0, true, sourceRect);
         _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destRect);
         ApplyBrightnessFilter(pictureDim);
@@ -274,9 +277,14 @@ public sealed class SwapChainPresenter : IDisposable
     /// overlay plane scans out, so this black reaches the screen by the same path as the video.</summary>
     private void PresentBlackout(bool vsync)
     {
+        ClearBackBuffer();
+        _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError();
+    }
+
+    private void ClearBackBuffer()
+    {
         _blackoutView ??= _gpu.Device.CreateRenderTargetView(_backBuffer, null);
         _gpu.ImmediateContext.ClearRenderTargetView(_blackoutView, new Color4(0f, 0f, 0f, 1f));
-        _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError();
     }
 
     /// <summary>Reconciles the Brightness filter to <paramref name="pictureDim"/>: enabled with the
@@ -326,6 +334,19 @@ public sealed class SwapChainPresenter : IDisposable
         {
             _brightnessRange = null;
         }
+    }
+
+    /// <summary>Scale the final picture about the output center, keeping the Fill crop fixed.</summary>
+    public static (RectI Source, RectI Dest) ComputeRects(VideoScaleMode mode, int frameWidth, int frameHeight, int outputWidth, int outputHeight, int scalePercent)
+    {
+        var (source, dest) = ComputeRects(mode, frameWidth, frameHeight, outputWidth, outputHeight);
+        if (scalePercent >= 100 || frameWidth <= 0 || frameHeight <= 0 || outputWidth <= 0 || outputHeight <= 0)
+            return (source, dest);
+
+        double factor = Math.Max(50, scalePercent) / 100.0;
+        int w = Math.Max(1, (int)Math.Round(dest.Width * factor));
+        int h = Math.Max(1, (int)Math.Round(dest.Height * factor));
+        return (source, new RectI((outputWidth - w) / 2, (outputHeight - h) / 2, w, h));
     }
 
     /// <summary>Source/destination rectangles for <paramref name="mode"/>. Pure and public so the

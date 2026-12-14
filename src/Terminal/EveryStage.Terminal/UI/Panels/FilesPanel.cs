@@ -98,8 +98,8 @@ public sealed partial class FilesPanel : UserControl
     private MediaKind? _activeFilter;
     private readonly Label _countLabel;
     private readonly SearchBox _searchBox;
-    /// <summary>Card size: 0 = 小, 1 = 中 (default), 2 = 大. Session-only.</summary>
-    private int _cardSize = 1;
+    /// <summary>Card size: 0 = 小, 1 = 中, 2 = 大 (default). Session-only.</summary>
+    private int _cardSize = 2;
     private string? _lastProgramPath;
     private bool _outputActive;
 
@@ -193,7 +193,7 @@ public sealed partial class FilesPanel : UserControl
         _searchBox = new SearchBox { Height = 34 };
         _searchBox.TextChanged += (_, _) => Refresh_();
 
-        var sizeTabs = new SegmentedFilter(new[] { "小", "中", "大" }) { Height = 34, Compact = true, SelectedIndex = 1 };
+        var sizeTabs = new SegmentedFilter(new[] { "小", "中", "大" }) { Height = 34, Compact = true, SelectedIndex = _cardSize };
         sizeTabs.AccessibleName = "卡片大小";
         sizeTabs.SelectedIndexChanged += (_, _) =>
         {
@@ -277,6 +277,7 @@ public sealed partial class FilesPanel : UserControl
         };
         _fileContextMenu = BuildFileContextMenu();
         _grid.DrawCard += DrawMediaCard;
+        WireCompletionBadges();
         _grid.ViewportChanged += OnThumbnailViewportChanged;
         _grid.SelectionChanged += () =>
         {
@@ -288,17 +289,7 @@ public sealed partial class FilesPanel : UserControl
         };
         // Single click: show the file in the 预览 monitor (the card's ⋯ opens its menu instead).
         // Double click: put it straight on the big screen.
-        _grid.ItemClicked += (item, e) =>
-        {
-            int index = _grid.Items.ToList().IndexOf(item);
-            if (index >= 0 && CardLayout(_grid.CardBounds(index)).More.Contains(e.Location))
-            {
-                _contextFile = item.File;
-                _fileContextMenu.Show(_grid, e.Location);
-                return;
-            }
-            FileClicked?.Invoke(item.File);
-        };
+        _grid.ItemClicked += (item, _) => FileClicked?.Invoke(item.File);
         // 单击即上屏 (设置): the click already took it to the big screen; a double-click adds nothing.
         _grid.ItemDoubleClicked += (item, _) => { if (ClickTakesToAir?.Invoke() != true) TakeRequested?.Invoke(item.File); };
         // Keyboard (FP-03): Enter previews like a plain click (MainWindow decides preview vs.
@@ -452,6 +443,18 @@ public sealed partial class FilesPanel : UserControl
         menu.Items.Add("预览", null, (_, _) => { if (_contextFile != null) FilePlayRequested?.Invoke(_contextFile); });
         menu.Items.Add("投到大屏", null, (_, _) => { if (_contextFile != null) TakeRequested?.Invoke(_contextFile); });
         menu.Items.Add(new ToolStripSeparator());
+        var completionMenu = new ToolStripMenuItem("播完后");
+        foreach (var action in new[] { CompletionAction.NextItem, CompletionAction.Loop, CompletionAction.Stop,
+                     CompletionAction.HoldOnLastFrame, CompletionAction.BlackScreen, CompletionAction.MainKeyVisual })
+        {
+            var option = new ToolStripMenuItem(CompletionCaption(action), null, (_, _) =>
+            {
+                if (_contextFile is { } file) SaveCompletion(file, action);
+            });
+            completionMenu.DropDownItems.Add(option);
+            completionMenu.DropDownOpening += (_, _) => option.Checked = _contextFile?.OnCompletion == action;
+        }
+        menu.Items.Add(completionMenu);
         menu.Items.Add("循环播放", null, (_, _) => SetCompletionAndPlay(CompletionAction.Loop));
         menu.Items.Add("播完切黑", null, (_, _) => SetCompletionAndPlay(CompletionAction.BlackScreen));
         menu.Items.Add("播完回主 KV", null, (_, _) => SetCompletionAndPlay(CompletionAction.MainKeyVisual));
@@ -463,7 +466,8 @@ public sealed partial class FilesPanel : UserControl
         menu.Items.Add(new ToolStripSeparator());
         var documentSettingsItem = new ToolStripMenuItem("文档播放设置...", null, (_, _) => EditDocumentSettings());
         menu.Items.Add(documentSettingsItem);
-        menu.Items.Add("加入流程...", null, OnAddToActivityClick);
+        menu.Items.Add("加入活动...", null, OnAddToActivityClick);
+        AddPlaybackGroupMenu(menu);
         menu.Items.Add("从文件库移除", null, (_, _) => OnRemoveClick(this, EventArgs.Empty));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("打开文件所在位置", null, (_, _) => OpenSelectedLocation());
@@ -514,10 +518,11 @@ public sealed partial class FilesPanel : UserControl
         menu.Items.Add("导入文件...", null, (_, _) => ImportViaDialog());
         menu.Items.Add(new ToolStripSeparator());
         _previewMenuItem = new ToolStripMenuItem("播放 / 预览", null, (_, _) => PlayOrPreviewSelected()) { Enabled = false };
-        _addToActivityMenuItem = new ToolStripMenuItem("加入流程...", null, OnAddToActivityClick) { Enabled = false };
+        _addToActivityMenuItem = new ToolStripMenuItem("加入活动...", null, OnAddToActivityClick) { Enabled = false };
         _removeMenuItem = new ToolStripMenuItem("移除所选文件", null, OnRemoveClick) { Enabled = false };
         menu.Items.Add(_previewMenuItem);
         menu.Items.Add(_addToActivityMenuItem);
+        AddPlaybackGroupMenu(menu);
         menu.Items.Add(_removeMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         _openLocationMenuItem = new ToolStripMenuItem("打开文件所在位置", null, (_, _) => OpenSelectedLocation()) { Enabled = false };
@@ -548,8 +553,24 @@ public sealed partial class FilesPanel : UserControl
 
     private void SetCompletionAndPlay(CompletionAction action)
     {
-        var file = _contextFile;
-        if (file == null) return;
+        if (_contextFile is { } file && SaveCompletion(file, action))
+            FilePlayRequested?.Invoke(file);
+    }
+
+    internal void ChangeFileCompletion(MediaFile file)
+    {
+        var next = file.OnCompletion switch
+        {
+            CompletionAction.NextItem => CompletionAction.Loop,
+            CompletionAction.Loop => CompletionAction.Stop,
+            _ => CompletionAction.NextItem,
+        };
+        if (SaveCompletion(file, next))
+            ShowToast?.Invoke($"播完后：{CompletionCaption(next)}", ToastSeverity.Info, Array.Empty<ToastAction>());
+    }
+
+    private bool SaveCompletion(MediaFile file, CompletionAction action)
+    {
         var oldValue = file.OnCompletion;
         if (oldValue != action)
         {
@@ -560,11 +581,12 @@ public sealed partial class FilesPanel : UserControl
                 file.OnCompletion = oldValue;
                 MessageBox.Show(this, $"无法保存播放方式：{DataDirectory.Describe(ex)}", "保存失败",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
+            _grid.Invalidate();
             _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.OnCompletion), oldValue.ToString(), action.ToString());
         }
-        FilePlayRequested?.Invoke(file);
+        return true;
     }
 
     private void StartSequentialPlayback()
@@ -583,7 +605,7 @@ public sealed partial class FilesPanel : UserControl
         // The library grid has no persisted activity/list object of its own. Use a transient queue
         // of copies so sequential playback follows the current visible library order without
         // mutating saved per-file settings or the activity store.
-        var queue = new Activity { Name = "文件区顺序播放", DefaultPlayMode = PlayMode.SequentialAuto };
+        var queue = new Activity { Name = "文件区顺序播放", DefaultPlayMode = PlayMode.GroupOnce };
         foreach (var file in files)
         {
             var copy = file.Clone(preserveId: true);

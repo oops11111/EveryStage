@@ -9,7 +9,16 @@ namespace EveryStage.Terminal.Playback;
 
 public sealed partial class PlaybackEngine
 {
-    private void ArmStayDurationTimer(MediaFile file) => ArmStayDurationTimer(file, file.StayDuration ?? DefaultStayDurationOrZero(), isFreshStart: true);
+    private void ArmStayDurationTimer(MediaFile file)
+    {
+        var duration = file.StayDuration ?? DefaultStayDurationOrZero();
+        // Static images have no natural end. Respect explicit timings (including indefinite).
+        if (file.Kind == MediaKind.Image && file.StayDuration == null && duration == TimeSpan.Zero
+            && _currentActivity?.DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop
+            && file.OnCompletion is CompletionAction.NextItem or CompletionAction.Stop or CompletionAction.Loop)
+            duration = TimeSpan.FromSeconds(5);
+        ArmStayDurationTimer(file, duration, isFreshStart: true);
+    }
 
     /// <summary>The 设置 面板's "默认停留时长" (<c>AppSettings.DefaultStayDurationSeconds</c>), read
     /// fresh every time rather than cached — a change saved through <c>SettingsPanel</c> applies to

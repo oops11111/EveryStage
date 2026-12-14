@@ -149,6 +149,7 @@ public sealed class BatchPropertiesDialog : Form
                 combo.Items.Add(new CompletionComboItem(CompletionAction.HoldOnLastFrame, "停留等待（保持在最后一帧/最后画面）"));
                 combo.Items.Add(new CompletionComboItem(CompletionAction.BlackScreen, "播完切黑"));
                 combo.Items.Add(new CompletionComboItem(CompletionAction.MainKeyVisual, "播完回主 KV"));
+                combo.Items.Add(new CompletionComboItem(CompletionAction.Stop, "播放完后停止"));
                 combo.SelectedIndex = 0;
             });
 

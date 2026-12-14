@@ -255,6 +255,14 @@ public sealed partial class PlaybackEngine
         }
     }
 
+    private void StopCompletedItem()
+    {
+        // Stop only this channel. Never invoke the global stop or disconnect a device cast.
+        Stop();
+        if (_stateMachine?.Source == ProgramSource.LocalMedia && _currentFile == null)
+            _stateMachine.Disconnect();
+    }
+
     private void HandleCompletion(MediaFile file)
     {
         if (!ReferenceEquals(file, _currentFile)) return; // stale callback from a file we've since left.
@@ -284,11 +292,14 @@ public sealed partial class PlaybackEngine
                 // THIS activity — see that method's own doc comment for why it's only ever reached
                 // from here (never from NextManual/PreviousManual's ManualSkip trigger).
                 if (EffectivePlayMode(file) == PlayMode.SequentialAuto)
-                    TryAdvance(1, PlaybackTrigger.ActivityAuto);
+                    TryAdvance(1, PlaybackTrigger.ActivityAuto, completed: true);
                 break;
             case CompletionAction.Loop:
                 PlayFile(file, PlaybackTrigger.ActivityAuto);
                 break;
+            case CompletionAction.Stop:
+                StopCompletedItem();
+                return;
             case CompletionAction.HoldOnLastFrame:
                 break; // leave the current frame/video's last frame displayed.
             case CompletionAction.BlackScreen:

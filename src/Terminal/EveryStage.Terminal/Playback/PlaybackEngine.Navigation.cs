@@ -89,7 +89,7 @@ public sealed partial class PlaybackEngine
     /// non-background-audio file to land on — a list that is ALL background-audio files (or empty
     /// past the current position) simply holds, the same "nothing further, stay put" behavior an
     /// ordinary out-of-range index already had before this method needed to loop at all.</summary>
-    private bool TryAdvance(int delta, PlaybackTrigger trigger)
+    private bool TryAdvance(int delta, PlaybackTrigger trigger, bool completed = false)
     {
         if (_currentActivity == null) return false;
         // MediaFile.AllowManualSkip gates only the floating-preview-window buttons (ManualSkip) —
@@ -108,6 +108,18 @@ public sealed partial class PlaybackEngine
         int next = PlaybackQueueNavigator.FindNextPlayable(
             _currentActivity, from, delta, StartOrUpdateBackgroundAudio);
         // A declined request must not be treated as the end of the activity.
+        if (next < 0 && _currentActivity.DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop)
+        {
+            // A failed last item or a manual skip must never restart a broken group.
+            if (!completed) return false;
+            if (_currentActivity.DefaultPlayMode == PlayMode.GroupLoop)
+                next = PlaybackQueueNavigator.FindNextPlayable(_currentActivity, -1, 1, StartOrUpdateBackgroundAudio);
+            if (next < 0)
+            {
+                StopCompletedItem();
+                return true;
+            }
+        }
         if (next < 0) return trigger == PlaybackTrigger.ActivityAuto && TryAdvanceToNextActivity();
         return PlayQueueItem(_currentActivity.Files[next], trigger, _currentActivity, next);
     }
@@ -176,8 +188,12 @@ public sealed partial class PlaybackEngine
     /// <see cref="_currentActivity"/> null, regardless of play mode.</summary>
     private PlayMode EffectivePlayMode(MediaFile file)
     {
+        // A stopped, held or looping card must not preheat or skip to an unrelated file
+        // if it fails. The group boundary governs NextItem only.
+        if (_currentActivity?.DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop
+            && file.OnCompletion != CompletionAction.NextItem) return PlayMode.ManualSelect;
         var mode = file.PlayModeOverride ?? _currentActivity?.DefaultPlayMode ?? PlayMode.SequentialAuto;
         // A number outside the enum (damaged or hand-edited store) behaves as the default (audit C-5).
-        return Enum.IsDefined(mode) ? mode : PlayMode.SequentialAuto;
+        return mode == PlayMode.ManualSelect ? PlayMode.ManualSelect : PlayMode.SequentialAuto;
     }
 }

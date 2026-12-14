@@ -95,7 +95,7 @@ public sealed class AudioPlaybackClock : IDisposable
                 output = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: 50);
             }
             else output = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, latency: 50);
-            output.Init(_buffer);
+            output.Init(new OutputVolumeProvider(this));
         }
         catch
         {
@@ -172,17 +172,52 @@ public sealed class AudioPlaybackClock : IDisposable
         if (!IsFaulted) { _started = true; _output.Play(); }
     }
 
-    /// <summary>Output volume, 0.0 (silent) to 1.0 (full) — wraps <c>WasapiOut.Volume</c> directly,
-    /// which NAudio documents as valid at any point in this player's lifetime (before, during, or
-    /// after <see cref="Start"/>), not just while actively playing. No clamping here: this class
-    /// trusts its caller (<c>Terminal.ContentEngine.AudioContentController.Volume</c>) to have
-    /// already clamped to [0, 1] — a value outside that range would reach <c>WasapiOut.Volume</c>
-    /// directly, whatever that does (this class doesn't know without a real run, see this project's
-    /// README).</summary>
+    private static volatile float _masterVolume = 1f;
+    private volatile float _volume = 1f;
+
+    /// <summary>Software gain shared by all clocks in this process, including clocks opened
+    /// after a seek or output-device change. Never touches Windows endpoint or session volume.</summary>
+    public static float MasterVolume
+    {
+        get => _masterVolume;
+        set => _masterVolume = ClampVolume(value);
+    }
+
+    /// <summary>This stream's own gain, including mute, fades and ducking.</summary>
     public float Volume
     {
-        get => _output.Volume;
-        set => _output.Volume = value;
+        get => _volume;
+        set => _volume = ClampVolume(value);
+    }
+
+    private static float ClampVolume(float value) => float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+
+    // Apply both gains once, as WASAPI pulls 16-bit PCM. This also adjusts already queued
+    // audio and keeps the clock advancing at zero volume. No allocations on the render thread.
+    private sealed class OutputVolumeProvider(AudioPlaybackClock clock) : IWaveProvider
+    {
+        public WaveFormat WaveFormat => clock._format;
+
+        public int Read(byte[] buffer, int offset, int count)
+        {
+            int read = clock._buffer.Read(buffer, offset, count);
+            ApplyGain(buffer, offset, read, clock.Volume, MasterVolume);
+            return read;
+        }
+    }
+
+    private static void ApplyGain(byte[] buffer, int offset, int read, float stream, float master)
+    {
+        float gain = stream * master;
+        if (gain == 1f) return;
+        var bytes = buffer.AsSpan(offset, read);
+        if (gain == 0f) bytes.Clear();
+        else
+        {
+            var samples = MemoryMarshal.Cast<byte, short>(bytes);
+            for (int i = 0; i < samples.Length; i++)
+                samples[i] = (short)MathF.Round(samples[i] * gain);
+        }
     }
 
     /// <summary>Optional ceiling on queued-but-unplayed audio, enforced inside

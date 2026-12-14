@@ -28,6 +28,8 @@ public sealed class SettingsPanel : UserControl
 
     private readonly CheckBox _castSwitchDefaultCheckbox;
     private readonly ComboBox _monitorComboBox;
+    private readonly ComboBox _programVideoMode;
+    private readonly NumericUpDown _programVideoPercent;
     private readonly ComboBox _audioOutputComboBox;
     private bool _refreshingAudioOutputs;
     private readonly CheckBox _defaultStayDurationEnabledCheckbox;
@@ -79,6 +81,7 @@ public sealed class SettingsPanel : UserControl
         (CompletionAction.NextItem, "自动下一项"),
         (CompletionAction.BlackScreen, "切黑场"),
         (CompletionAction.MainKeyVisual, "回主 KV"),
+        (CompletionAction.Stop, "播放完后停止"),
     };
     private readonly Dictionary<HotkeyAction, HotkeyCaptureButton> _hotkeyButtons = new();
     private CheckBox? _globalEmergency;
@@ -196,6 +199,17 @@ public sealed class SettingsPanel : UserControl
         extendWizard.Click += (_, _) => ExtendDisplayWizard.Show(this);
         output.AddRow("扩展屏", "终端机输出到哪个显示器；列表每次打开本页时重新枚举。更改前会确认，10 秒内可撤销。" +
             "电脑只复制了屏幕或没认出第二块屏时，用「扩展屏向导」（等同 Win+P → 扩展）", "重启后生效", UiForegroundRole.Muted, _monitorComboBox, extendWizard);
+        _programVideoMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "大屏视频缩放模式" };
+        _programVideoMode.Items.AddRange(new object[] { "适应 (Fit)", "填充 (Fill)", "拉伸 (Stretch)" });
+        _programVideoMode.SelectedIndex = (int)settings.ProgramVideoScaleMode;
+        ModernUi.StyleComboBox(_programVideoMode);
+        _programVideoPercent = new NumericUpDown
+        {
+            Minimum = 50, Maximum = 100, Width = 70, Value = settings.ProgramVideoScalePercent, AccessibleName = "大屏视频缩放百分比"
+        };
+        output.AddRow("大屏视频尺寸", "仅影响大屏本地视频。适应保留完整画面，填充会裁剪，拉伸会改变宽高比。画面居中显示，缩小后四周留黑。",
+            "下一帧生效", UiForegroundRole.Accent, _programVideoMode, _programVideoPercent,
+            ModernUi.SetForegroundRole(new Label { Text = "%", AutoSize = true }, UiForegroundRole.Muted));
         _castClick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "投屏键" };
         _castClick.Items.AddRange(new object[] { "双击（默认）", "单击" });
         _castClick.SelectedIndex = settings.ClickTakesToAir ? 1 : 0;
@@ -205,7 +219,7 @@ public sealed class SettingsPanel : UserControl
             if (_loading) return;
             if (_castClick.SelectedIndex == 1)
                 CommitDangerous(s => s.ClickTakesToAir = true, s => s.ClickTakesToAir = false, "投屏键",
-                    "把投屏键改为「单击」？\n之后在文件库或流程里单击一个文件就会直接投到大屏。演出中请小心误点。");
+                    "把投屏键改为「单击」？\n之后在文件库或活动里单击一个文件就会直接投到大屏。演出中请小心误点。");
             else Commit(s => s.ClickTakesToAir = false, "投屏键");
         };
         output.AddRow("投屏键", "用哪种点击把文件直接投到大屏：大屏待机时直接上屏，并在空闲的窗口里同步显示、控制；两个窗口都在用时用上面的窗口；" +
@@ -243,7 +257,7 @@ public sealed class SettingsPanel : UserControl
         var clearKeyVisual = new RoundedActionButton { Text = "清除", Width = 60, Height = 30 };
         ModernUi.StyleButton(clearKeyVisual);
         clearKeyVisual.Click += (_, _) => { if (Commit(s => s.MainKeyVisualPath = null, "主 KV")) UpdateKeyVisualLabel(null); };
-        output.AddRow("主 KV", "「播完回主 KV」时大屏显示的图片（活动主视觉）；未设置时为黑场。文件库和流程都可以把文件的「播完后」设为回主 KV",
+        output.AddRow("主 KV", "「播完回主 KV」时大屏显示的图片（活动主视觉）；未设置时为黑场。文件库和活动都可以把文件的「播完后」设为回主 KV",
             "即时生效", UiForegroundRole.Accent, _keyVisualLabel, chooseKeyVisual, clearKeyVisual);
         _audioOutputComboBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, AccessibleName = "音频输出设备" };
         ModernUi.StyleComboBox(_audioOutputComboBox);
@@ -257,15 +271,15 @@ public sealed class SettingsPanel : UserControl
         _completionComboBox.Items.AddRange(CompletionChoices.Select(c => (object)c.Label).ToArray());
         _completionComboBox.SelectedIndex = Math.Max(0, Array.FindIndex(CompletionChoices, c => c.Action == settings.DefaultCompletionAction));
         ModernUi.StyleComboBox(_completionComboBox);
-        output.AddRow("播完后（默认）", "新导入的文件播完后怎么办：停在最后画面、循环、自动下一项或切黑场（黑场时大屏仍在输出）。" +
-            "已有文件和流程保持原来的设置；每个文件仍可在属性里单独设置",
+        output.AddRow("播完后（默认）", "新导入的文件播完后可定格、循环、自动下一项、切黑场、回主 KV 或停止。切黑场时大屏仍在输出。" +
+            "已有文件和活动保持原来的设置；每个文件仍可在属性里单独设置",
             "新导入生效", UiForegroundRole.Accent, _completionComboBox);
         _transitionComboBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
         _transitionComboBox.Items.AddRange(new object[] { "直切", "叠化", "经黑场" });
         _transitionComboBox.SelectedIndex = (int)settings.Transition;
         ModernUi.StyleComboBox(_transitionComboBox);
         _transitionMilliseconds = new NumericUpDown { Minimum = 100, Maximum = 3000, Increment = 100, Width = 70, Value = Math.Clamp(settings.TransitionMilliseconds, 100, 3000) };
-        output.AddRow("大屏过场", "大屏从一项切到下一项时的过渡；PPT 放映启动较慢时，过场会等到放映第一帧出现再显示。流程里每一项可以单独设置",
+        output.AddRow("大屏过场", "大屏从一项切到下一项时的过渡；PPT 放映启动较慢时，过场会等到放映第一帧出现再显示。活动里每一项可以单独设置",
             "下次切换生效", UiForegroundRole.Accent, _transitionComboBox, _transitionMilliseconds, ModernUi.SetForegroundRole(new Label { Text = "毫秒", AutoSize = true }, UiForegroundRole.Muted));
         output.AddRow("PPT 没有扩展屏时", "原生放映（含动画）只在扩展屏上进行，避免占用本机屏幕；没有扩展屏时以静态幻灯片预览", null, null,
             ModernUi.SetForegroundRole(new Label { Text = "静态幻灯片", AutoSize = true }, UiForegroundRole.Text));
@@ -521,6 +535,10 @@ public sealed class SettingsPanel : UserControl
             CommitDangerous(s => s.PreferredMonitorDeviceName = name, s => s.PreferredMonitorDeviceName = previous, "扩展屏",
                 $"把扩展屏改为「{selected?.ToString() ?? "自动选择"}」？\n大屏会在显示设置变化或重启后绑定到新的显示器。");
         };
+        _programVideoMode.SelectedIndexChanged += (_, _) =>
+            Commit(s => s.ProgramVideoScaleMode = (ProgramVideoMode)_programVideoMode.SelectedIndex, "大屏视频缩放模式");
+        _programVideoPercent.ValueChanged += (_, _) =>
+            Commit(s => s.ProgramVideoScalePercent = (int)_programVideoPercent.Value, "大屏视频尺寸");
         _defaultStayDurationEnabledCheckbox.CheckedChanged += (_, _) => CommitStayDuration();
         _defaultStayDurationSeconds.ValueChanged += (_, _) => CommitStayDuration();
         _completionComboBox.SelectedIndexChanged += (_, _) =>
@@ -610,6 +628,8 @@ public sealed class SettingsPanel : UserControl
             _themeComboBox.SelectedIndex = Math.Clamp((int)settings.Theme, 0, _themeComboBox.Items.Count - 1);
             _castSwitchDefaultCheckbox.Checked = settings.CastSwitchDefaultOn;
             PopulateMonitorComboBox(settings.PreferredMonitorDeviceName);
+            _programVideoMode.SelectedIndex = (int)settings.ProgramVideoScaleMode;
+            _programVideoPercent.Value = settings.ProgramVideoScalePercent;
             PopulateAudioOutputs(settings.AudioOutputDeviceId);
             _defaultStayDurationEnabledCheckbox.Checked = settings.DefaultStayDurationSeconds.HasValue;
             _defaultStayDurationSeconds.Value = Math.Clamp(settings.DefaultStayDurationSeconds ?? 10, 1, 3600);
@@ -828,8 +848,8 @@ public sealed class SettingsPanel : UserControl
                 HotkeyAction.EmergencyStopLocal => "EveryStage 窗口在前台时停止输出；歌单面板展开时先收起面板；光标在输入框里时先由输入框处理（文件搜索框按 Esc 清除搜索，不停止输出）。",
                 HotkeyAction.Take => "把活动窗口的内容从头投到大屏（位置归零，演示文稿从起始页开始）。",
                 HotkeyAction.PauseProgram => "大屏有本地媒体在播时暂停 / 继续大屏，否则暂停 / 继续预览。在输入框里打字时不生效。",
-                HotkeyAction.PreviousItem => "流程：回到当前环节的上一项。",
-                HotkeyAction.NextItem => "流程：当前环节的下一项；环节结束后需要先选中下一个环节。",
+                HotkeyAction.PreviousItem => "活动：回到当前环节的上一项。",
+                HotkeyAction.NextItem => "活动：当前环节的下一项；环节结束后需要先选中下一个环节。",
                 HotkeyAction.FadeToBlack => "大屏渐黑 / 恢复：画面与节目声音一起淡出、一起恢复，输出不断开。勾选「全局注册」后，其他程序在前台时也有效（直通放映时也能黑场）；在输入框里打字或正在编辑 Office 文档时不生效。时长在「输出与播放」里设置。",
                 _ => "",
             };

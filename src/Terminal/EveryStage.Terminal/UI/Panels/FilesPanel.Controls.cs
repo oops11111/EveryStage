@@ -7,6 +7,78 @@ namespace EveryStage.Terminal.UI.Panels;
 
 public sealed partial class FilesPanel
 {
+    private void WireCompletionBadges()
+    {
+        _grid.PartAt = (bounds, point) =>
+        {
+            var layout = CardLayout(bounds);
+            if (layout.Completion.Contains(point)) return MediaGrid.CardPart.Completion;
+            if (layout.More.Contains(point)) return MediaGrid.CardPart.More;
+            return MediaGrid.CardPart.Body;
+        };
+        _grid.CompletionHint = file => $"播完后：{CompletionCaption(file.OnCompletion)}。单击或按 Ctrl+L 切换";
+        _grid.CompletionRequested += file => ChangeFileCompletion(file);
+    }
+
+    private static string CompletionCaption(CompletionAction action) => action switch
+    {
+        CompletionAction.NextItem => "播放下一项",
+        CompletionAction.Loop => "循环播放",
+        CompletionAction.Stop => "播放完后停止",
+        CompletionAction.HoldOnLastFrame => "停留末帧",
+        CompletionAction.BlackScreen => "切黑",
+        CompletionAction.MainKeyVisual => "回主 KV",
+        _ => action.ToString(),
+    };
+
+    // Draw in a 24-unit square so no symbol font or emoji fallback is needed.
+    private static void DrawCompletionBadge(Graphics g, Rectangle bounds, CompletionAction action, bool hot)
+    {
+        bool contrast = ModernUi.Palette.IsHighContrast;
+        Color fill = hot ? ModernUi.Accent : contrast ? SystemColors.Window : Color.FromArgb(215, 5, 20, 43);
+        Color ink = hot ? ModernUi.AccentForeground : contrast ? SystemColors.WindowText : Color.White;
+        using var background = new SolidBrush(fill);
+        using var brush = new SolidBrush(ink);
+        using var outline = new Pen(contrast ? ink : Color.FromArgb(150, ink));
+        using var path = RoundedCard(bounds, bounds.Width / 4);
+        g.FillPath(background, path);
+        g.DrawPath(outline, path);
+        var state = g.Save();
+        g.TranslateTransform(bounds.X, bounds.Y);
+        g.ScaleTransform(bounds.Width / 24f, bounds.Height / 24f);
+        using var pen = new Pen(ink, 1.9f) { LineJoin = LineJoin.Round };
+        switch (action)
+        {
+            case CompletionAction.NextItem:
+                g.FillPolygon(brush, new Point[] { new(6, 5), new(16, 12), new(6, 19) });
+                g.FillRectangle(brush, 16, 5, 2, 14);
+                break;
+            case CompletionAction.Loop:
+                g.DrawArc(pen, 5, 5, 14, 14, -28, 298);
+                g.FillPolygon(brush, new Point[] { new(11, 1), new(17, 5), new(11, 9) });
+                break;
+            case CompletionAction.Stop:
+                g.FillRectangle(brush, 6, 6, 12, 12);
+                break;
+            case CompletionAction.HoldOnLastFrame:
+                g.FillRectangle(brush, 6, 5, 4, 14);
+                g.FillRectangle(brush, 14, 5, 4, 14);
+                break;
+            case CompletionAction.BlackScreen:
+                g.DrawRectangle(pen, 4, 5, 16, 11);
+                g.DrawLine(pen, 8, 19, 16, 19);
+                break;
+            case CompletionAction.MainKeyVisual:
+                g.FillPolygon(brush, new Point[] { new(3, 11), new(12, 4), new(21, 11), new(18, 11),
+                    new(18, 19), new(14, 19), new(14, 13), new(10, 13), new(10, 19), new(6, 19), new(6, 11) });
+                break;
+            default:
+                g.DrawEllipse(pen, 5, 5, 14, 14);
+                break;
+        }
+        g.Restore(state);
+    }
+
     internal sealed class FileMenuColorTable : ProfessionalColorTable
     {
         private readonly Func<UiPalette> _palette;

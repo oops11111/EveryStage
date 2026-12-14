@@ -58,10 +58,11 @@ public sealed class HotkeyListDialog : Form
         layout.SetColumnSpan(fixedHeader, 2);
         foreach (var (name, keys) in new[]
         {
-            ("流程页移动选中项", "↑ ↓"),
-            ("流程页打开选中行的菜单", "Apps / Shift + F10"),
-            ("流程页删除选中文件（仅文件）", "Delete"),
-            ("流程页重命名环节", "F2"),
+            ("文件页切换播完后动作", "Ctrl+L"),
+            ("活动页移动选中项", "↑ ↓"),
+            ("活动页打开选中行的菜单", "Apps / Shift + F10"),
+            ("活动页删除选中文件（仅文件）", "Delete"),
+            ("活动页重命名环节", "F2"),
             ("演讲者视图翻页", "← →"),
             ("演讲者视图下一步", "空格"),
             ("演讲者视图暂停 / 继续计时", "P"),

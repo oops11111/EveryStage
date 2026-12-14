@@ -83,11 +83,20 @@ public sealed class VideoSurface : IDisposable
         Presenter = new SwapChainPresenter(Gpu, hostHandle, width, height, waitForFrame: true);
     }
 
-    /// <summary>Fit/Fill/Stretch for local media; device cast mirroring keeps the default Stretch.</summary>
+    /// <summary>Setting a mode alone restores full size, including when a cast takes over Program.</summary>
     public VideoScaleMode ScaleMode
     {
         get { lock (_lock) return Presenter.ScaleMode; }
-        set { lock (_lock) Presenter.ScaleMode = value; }
+        set => SetVideoSize(value, 100);
+    }
+
+    public void SetVideoSize(VideoScaleMode mode, int percent)
+    {
+        lock (_lock)
+        {
+            Presenter.ScaleMode = mode;
+            Presenter.ScalePercent = Math.Clamp(percent, 50, 100);
+        }
     }
 
     /// <summary>Auto for local media; BT.601 for device casts (how the Caster converts to NV12).</summary>

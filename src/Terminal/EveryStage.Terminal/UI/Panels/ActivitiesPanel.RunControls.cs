@@ -133,7 +133,7 @@ public sealed partial class ActivitiesPanel
     private static string NoNextReason(List<(Activity Activity, int Index)> order, int live) =>
         live >= 0
             ? (live + 1 < order.Count ? "本环节已结束 · 选中下一个环节后按「下一项」进入" : "已是最后一项")
-            : "流程里还没有可播放的文件";
+            : "活动里还没有可播放的文件";
 
     /// <summary>「◀ 上一项」: back to the item before the live one, within the live section.</summary>
     private void GoPrevious()
@@ -146,7 +146,7 @@ public sealed partial class ActivitiesPanel
             ShowToast?.Invoke(
                 live < 0 ? "没有正在播放的项目，无法回到上一项。"
                 : live == 0 ? "已是第一项，没有上一项。"
-                : "上一项属于上一个环节，请在流程里选中它。",
+                : "上一项属于上一个环节，请在活动里选中它。",
                 ToastSeverity.Warning, Array.Empty<ToastAction>());
             return;
         }

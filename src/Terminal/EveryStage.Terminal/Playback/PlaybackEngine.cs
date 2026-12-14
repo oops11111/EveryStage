@@ -257,7 +257,7 @@ public sealed partial class PlaybackEngine : IDisposable
             _videoScaleMode = value;
             // Only while local video is on screen: the Program surface is shared with device cast
             // mirroring, which keeps its own (Stretch) mode.
-            if (_currentFile?.Kind == MediaKind.Video && _videoSurface != null) _videoSurface.ScaleMode = value;
+            if (_currentFile?.Kind == MediaKind.Video && _videoSurface != null) _videoSurface.SetVideoSize(value, _videoScalePercent);
         }
     }
 
@@ -526,6 +526,8 @@ public sealed partial class PlaybackEngine : IDisposable
         // Preview fills its width (vertical overflow cropped); the extended display shows the whole frame.
         _videoScaleMode = channel == PlaybackChannel.Preview ? EveryStage.Rendering.VideoScaleMode.FitWidth : EveryStage.Rendering.VideoScaleMode.Fit;
         _settingsStore = settingsStore;
+        ApplyProgramVideoSize(settingsStore.Current);
+        _settingsStore.SettingsChanged += ApplyProgramVideoSize;
         _settingsStore.DefaultAudioOutputChanged += OnDefaultAudioOutputChanged;
         _settingsStore.SettingsChanged += OnPrewarmSettingsChanged;
         _scenarioStore = scenarioStore;
@@ -782,7 +784,7 @@ public sealed partial class PlaybackEngine : IDisposable
                     VideoController.Muted = _muted;
                     // Local media keeps its aspect ratio (Fit/Fill); device cast mirroring on the shared
                     // Program surface sets Stretch when it starts.
-                    _videoSurface!.ScaleMode = _videoScaleMode;
+                    _videoSurface!.SetVideoSize(_videoScaleMode, _videoScalePercent);
                     _videoSurface.ColorMatrix = EveryStage.Rendering.VideoColorMatrix.Auto; // a cast may have left BT.601
                     // Stopping the previous video stays on this thread (Play() used to do it first):
                     // its bounded join is normally fast — the 2 s BoundedJoin ceiling is only the
@@ -1196,6 +1198,7 @@ public sealed partial class PlaybackEngine : IDisposable
         DropPreparedAudio();
         _output.ContentSurface.Disposed -= OnDocumentOutputDisposed;
         _settingsStore.DefaultAudioOutputChanged -= OnDefaultAudioOutputChanged;
+        _settingsStore.SettingsChanged -= ApplyProgramVideoSize;
         _settingsStore.SettingsChanged -= OnPrewarmSettingsChanged;
         if (_stateMachine != null) _stateMachine.StateChanged -= OnOutputStateChanged;
         _stayDurationTimer?.Dispose();
