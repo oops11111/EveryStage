@@ -103,6 +103,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     // to be borrowed by MainWindow into the 监看 column, which also stole ~130 px from the two
     // monitor windows there. They hide with this page now, no separate plug/unplug.
     private readonly Panel _runControls;
+    private bool _editing;
     private readonly Label _nextName;
     private readonly RoundedActionButton _runNextButton;
     private readonly RoundedActionButton _runPreviousButton;
@@ -231,50 +232,60 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         editMenuButton!.TabIndex = 5;
         moreButton.TabIndex = 6;
         _detailPanel.TabIndex = 2; // _activityRows gets its 1 where it is built, further down
-        header.Resize += (_, _) =>
+        var editMode = new RoundedActionButton { Text = "编排", Width = 60, Height = 34 };
+        var runMode = new RoundedActionButton { Text = "播控", Width = 60, Height = 34 };
+        ModernUi.StyleButton(editMode);
+        ModernUi.StyleButton(runMode, primary: true);
+        header.Controls.AddRange(new Control[] { editMode, runMode });
+        void SetMode(bool editing)
         {
-            int cy = (header.ClientSize.Height - 6) / 2, gap = 10;
+            _editing = editing;
+            ModernUi.StyleButton(editMode, primary: editing);
+            ModernUi.StyleButton(runMode, primary: !editing);
+            _playSelectedItem.Text = editing ? "预览所选" : "▶ 从这里开始播";
+            _runControls.Visible = !editing;
+            LayoutHeader();
+            RefreshCardStyles();
+        }
+
+        void LayoutHeader()
+        {
+            int S(int x) => LogicalToDeviceUnits(x);
+            int gap = S(6), cy = S(21), w = header.ClientSize.Width;
+            header.Height = S(_editing ? 86 : 48);
             title.Location = new Point(0, cy - title.Height / 2);
-            scenarioLabel.Location = new Point(title.Right + 16, cy - scenarioLabel.Height / 2);
-            int right = header.ClientSize.Width;
-            foreach (var button in new[] { moreButton, editMenuButton, addFileButton, addSectionButton, checkButton })
+            scenarioLabel.Location = new Point(title.Right + gap * 2, cy - scenarioLabel.Height / 2);
+            int right = w;
+            void Right(Control c, int center)
             {
-                right -= button.Width;
-                button.Location = new Point(right, cy - button.Height / 2);
+                right -= c.Width;
+                c.Location = new Point(right, center - c.Height / 2);
                 right -= gap;
             }
-            int comboLeft = scenarioLabel.Right + 8;
-            // Narrow page: 开演前检查 shortens to 检查 so it never covers the scenario list.
-            bool narrow = right - comboLeft < 120 + gap;
-            checkButton.Text = narrow ? "检查" : "开演前检查";
-            if (narrow)
-            {
-                right += checkButton.Width + gap;
-                checkButton.Width = 56;
-                right -= checkButton.Width + gap;
-                checkButton.Location = new Point(right + gap, cy - checkButton.Height / 2);
-            }
-            else checkButton.Width = 100;
-            // The search box is the cluster's leftmost element: whatever room the buttons
-            // (at their possibly-narrowed widths) left over is where it lands, and the
-            // scenario combo's clamp below measures from its left edge. The box degrades in
-            // tiers as the page narrows — full width, compact, hidden — mirroring the file
-            // library header's give-up order, and its left edge never goes below comboLeft:
-            // at the narrowest widths the combo and the count keep their room instead.
-            int middle = right - comboLeft;
-            int searchRoom = middle - gap - 60 - gap - _activityCount.PreferredWidth;
-            int searchWidth = searchRoom >= 140 ? 140 : searchRoom >= 90 ? 90 : 0;
-            _searchBox.Visible = searchWidth > 0;
-            _searchBox.Width = searchWidth;
-            right -= searchWidth;
-            _searchBox.Location = new Point(right, cy - _searchBox.Height / 2);
-            if (searchWidth > 0) right -= gap;
-            _scenarioCombo.Width = Math.Clamp(right - comboLeft - _activityCount.PreferredWidth - 2 * gap, Math.Min(120, Math.Max(60, right - comboLeft - gap)), 240);
-            if (comboLeft + _scenarioCombo.Width > right) _scenarioCombo.Width = Math.Max(0, right - comboLeft);
-            _scenarioCombo.Location = new Point(comboLeft, cy - _scenarioCombo.Height / 2);
+            Right(runMode, cy);
+            Right(editMode, cy);
+            Right(moreButton, cy);
+            int left = scenarioLabel.Right + gap;
+            int room = Math.Max(1, right - left);
+            _scenarioCombo.SetBounds(left, cy - _scenarioCombo.Height / 2, Math.Min(S(220), room), _scenarioCombo.Height);
             _activityCount.Location = new Point(_scenarioCombo.Right + gap, cy - _activityCount.Height / 2);
-            _activityCount.Visible = _activityCount.Right <= right;
-        };
+            _activityCount.Visible = _activityCount.Right <= right - S(136);
+            int searchLeft = _activityCount.Visible ? _activityCount.Right + gap : _scenarioCombo.Right + gap;
+            _searchBox.Visible = right - searchLeft >= S(90) || _editing;
+            if (_editing)
+            {
+                right = w;
+                cy = S(63);
+                Right(editMenuButton, cy);
+                Right(addFileButton, cy);
+                Right(addSectionButton, cy);
+                Right(checkButton, cy);
+                searchLeft = 0;
+            }
+            _searchBox.SetBounds(searchLeft, cy - _searchBox.Height / 2, Math.Max(1, right - searchLeft), _searchBox.Height);
+            checkButton.Visible = addSectionButton.Visible = addFileButton.Visible = editMenuButton.Visible = _editing;
+        }
+        header.Resize += (_, _) => LayoutHeader();
 
         // --- 编辑菜单：「编辑 ▾」按钮与行/文件的右键菜单共用同一个菜单 ---
         // These used to be two always-visible rows of 14 buttons above the list, which the reference
@@ -426,25 +437,31 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         ModernUi.SetBackgroundRole(_runControls, UiBackgroundRole.Background);
         var nextCaption = new Badge("下一项");
         _nextName = ModernUi.SetForegroundRole(new Label { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent, Font = new Font(ModernUi.UiFont, 9.5F) }, UiForegroundRole.Text);
-        _runNextButton = ActionButton("下一项  ▶", GoNext, primary: true, height: 52);
-        _runNextButton.Font = new Font(ModernUi.UiFontSemibold, 13F);
+        _runNextButton = ActionButton("下一项 · 从头投放", GoNext, primary: true, height: 38);
+        _runNextButton.AccessibleName = "下一项，从头投放";
         _runPreviousButton = ActionButton("◀ 上一项", GoPrevious, height: 34);
         _runPreviewButton = ActionButton("预览下一项", PreviewNext, height: 34);
-        _toolTip.SetToolTip(_runNextButton, "把下一项放到大屏（Ctrl+→）"); // Space is 播放/暂停, never 下一项 (OP-03)
+        _toolTip.SetToolTip(_runNextButton, "从头投放标明的下一项，不沿用预览进度或暂停状态");
         _toolTip.SetToolTip(_runPreviousButton, "回到上一项");
         _toolTip.SetToolTip(_runPreviewButton, "先在预览里看下一项，不上大屏");
         _runControls.Controls.AddRange(new Control[] { nextCaption, _nextName, _runNextButton, _runPreviousButton, _runPreviewButton });
         _runControls.Layout += (_, _) =>
         {
-            int w = _runControls.ClientSize.Width, s6 = LogicalToDeviceUnits(6), line = LogicalToDeviceUnits(22);
+            int S(int value) => LogicalToDeviceUnits(value);
+            int w = _runControls.ClientSize.Width, gap = S(6), line = S(24);
             int badge = nextCaption.PreferredWidth;
-            nextCaption.Bounds = new Rectangle(0, (line - LogicalToDeviceUnits(18)) / 2, badge, LogicalToDeviceUnits(18));
-            _nextName.Bounds = new Rectangle(badge + s6, 0, Math.Max(1, w - badge - s6), line);
-            _runNextButton.Bounds = new Rectangle(0, line + s6, w, LogicalToDeviceUnits(52));
-            int half = (w - LogicalToDeviceUnits(8)) / 2, y = _runNextButton.Bottom + s6;
-            _runPreviousButton.Bounds = new Rectangle(0, y, half, LogicalToDeviceUnits(34));
-            _runPreviewButton.Bounds = new Rectangle(half + LogicalToDeviceUnits(8), y, w - half - LogicalToDeviceUnits(8), LogicalToDeviceUnits(34));
-            int height = _runPreviousButton.Bottom;
+            bool wrap = w < S(510);
+            int y = wrap ? line + gap : gap;
+            int nextWidth = Math.Min(S(140), w * 42 / 100);
+            int previewWidth = Math.Min(S(104), w * 30 / 100);
+            _runNextButton.SetBounds(w - nextWidth, y, nextWidth, S(38));
+            _runPreviewButton.SetBounds(_runNextButton.Left - gap - previewWidth, y, previewWidth, S(38));
+            int prevWidth = Math.Min(S(88), Math.Max(1, _runPreviewButton.Left - gap));
+            _runPreviousButton.SetBounds(_runPreviewButton.Left - gap - prevWidth, y, prevWidth, S(38));
+            int textY = wrap ? 0 : y + S(7);
+            nextCaption.SetBounds(0, textY + S(3), badge, S(18));
+            _nextName.SetBounds(badge + gap, textY, Math.Max(1, (wrap ? w : _runPreviousButton.Left - gap) - badge - gap), line);
+            int height = _runNextButton.Bottom + gap;
             if (_runControls.Height != height) _runControls.Height = height;
         };
 
@@ -455,6 +472,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
             var live = LiveEngine?.CurrentFile;
             if (ReferenceEquals(live, _lastLiveFile))
             {
+                if (Parent != null && Visible && !_editing) CheckNextPreview?.Invoke();
                 // P-02: only the row containing the live file repaints (its progress/state is
                 // what actually moves) — invalidating every row every 400 ms repainted the
                 // whole run sheet for one row's progress. If the live file belongs to no row
@@ -474,6 +492,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
             }
             _lastLiveFile = live;
             RefreshCardStyles();
+            if (Parent != null && Visible && !_editing) CheckNextPreview?.Invoke();
         };
         _liveTimer.Start();
         _visibleFileCheckTimer.Tick += (_, _) => _ = RefreshVisibleFileStatesAsync();
@@ -495,6 +514,9 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         Controls.Add(_tree);
         Controls.Add(columnHeader);
         Controls.Add(header);
+        editMode.Click += (_, _) => SetMode(true);
+        runMode.Click += (_, _) => SetMode(false);
+        LayoutHeader();
 
         if (_playback != null) _playback.FileStarted += OnFileStarted;
         _stateMachine.StateChanged += OnStateChanged;
@@ -539,14 +561,19 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     /// <summary>Double-click: run from this item (an activity node runs from its first item).</summary>
     private void OnNodeDoubleClick(object? sender, TreeNodeMouseClickEventArgs e)
     {
+        void Play(Activity group, int index)
+        {
+            if (_editing) PreviewRequested?.Invoke(group, index);
+            else RunRequested?.Invoke(group, index);
+        }
         if (e.Node.Tag is Activity activity)
         {
-            if (FirstRunnable(activity, 0) is int first) RunRequested?.Invoke(activity, first);
+            if (FirstRunnable(activity, 0) is int first) Play(activity, first);
         }
         else if (e.Node.Tag is MediaFile file && e.Node.Parent?.Tag is Activity owningActivity)
         {
             int index = owningActivity.Files.IndexOf(file);
-            if (index >= 0) RunRequested?.Invoke(owningActivity, index);
+            if (index >= 0) Play(owningActivity, index);
         }
     }
 
@@ -617,9 +644,9 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     /// <summary>设置 「单击即上屏」: a plain click on an item runs it (as a double-click does otherwise).</summary>
     public Func<bool>? ClickTakesToAir { get; set; }
 
-    /// <summary>DEV-24(b): 设置 「GO 先入 PVW」 — when true, GO (下一项) loads the next item
-    /// into 预览 instead of taking it to air. Wired by the host window; null reads as off.</summary>
-    public Func<bool>? GoLoadsPreviewFirst { get; set; }
+    internal Action<Activity, int>? PreviewRequested { get; set; }
+    internal Action? CheckNextPreview { get; set; }
+    internal (MediaFile Live, Activity Activity, MediaFile Next)? NextCue { get; private set; }
 
     /// <summary>DEV-15: the scenario's activities changed (add / remove / clear) — the host
     /// window re-checks the first-run empty state. Wired by MainWindow; null in standalone use.</summary>
@@ -655,13 +682,13 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     private void OnCardNodeClick(TreeNode node)
     {
         SelectCardNode(node);
-        if (node.Tag is MediaFile && Control.ModifierKeys == Keys.None && ClickTakesToAir?.Invoke() == true)
+        if (!_editing && node.Tag is MediaFile && Control.ModifierKeys == Keys.None && ClickTakesToAir?.Invoke() == true)
             OnNodeDoubleClick(this, new TreeNodeMouseClickEventArgs(node, MouseButtons.Left, 1, 0, 0));
     }
 
     private void OnCardNodeDoubleClick(TreeNode node)
     {
-        if (ClickTakesToAir?.Invoke() == true) return; // the first click already put it on air
+        if (!_editing && ClickTakesToAir?.Invoke() == true) return; // the first click already put it on air
         OnNodeDoubleClick(this, new TreeNodeMouseClickEventArgs(node, MouseButtons.Left, 2, 0, 0));
     }
 
@@ -893,7 +920,9 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     private void OnFileStarted(MediaFile file)
     {
         if (InvokeRequired) { BeginInvoke(() => OnFileStarted(file)); return; }
-        TryHighlightPlayingFile(file);
+        // A background cue must not change selection, especially across a section boundary.
+        if (_playback?.IsActivityCue == true) RefreshCardStyles();
+        else TryHighlightPlayingFile(file);
         // DEV-03: the preview engine advanced — an unlocked NEXT item may just have gone
         // on air in the preview, or stopped being next; re-evaluate the panel lock.
         RefreshDetailProtection();

@@ -73,6 +73,25 @@ public sealed partial class PlaybackEngine : IDisposable
     private readonly ScenarioStore _scenarioStore;
     private readonly ImageContentRenderer _imageRenderer = new();
     private int _contentLoadVersion;
+    private int? _cueVersion;
+    private bool _requestingCue;
+    internal bool IsActivityCue => _cueVersion == _contentLoadVersion;
+
+    // Only the load we initiated may be replaced automatically. A manual replay, even
+    // of the same file, owns a different generation. Never start an Office editor to cue.
+    internal bool CueActivityItem(Activity activity, int index)
+    {
+        if (Channel != PlaybackChannel.Preview || !Muted || (uint)index >= (uint)activity.Files.Count
+            || activity.Files[index].IsBackgroundAudio || State != PlaybackChannelState.Idle && !IsActivityCue)
+            return false;
+        _requestingCue = true;
+        try
+        {
+            return RequestPlay(new Snapshot(activity.Files[index], activity, index, TimeSpan.Zero, Paused: true),
+                PlaybackTrigger.ManualSkip);
+        }
+        finally { _requestingCue = false; }
+    }
     private int _backgroundAudioGeneration;
     private (MediaFile File, TimeSpan Position, int Generation)? _waitingAudioOutput;
     private (MediaFile File, TimeSpan Position, int Generation)? _waitingBackgroundOutput;
@@ -692,6 +711,8 @@ public sealed partial class PlaybackEngine : IDisposable
         _currentActivity = activity;
         _currentFileIndex = fileIndex;
         ++_contentLoadVersion;
+        _cueVersion = _requestingCue ? _contentLoadVersion : null;
+        _requestingCue = false;
         _waitingAudioOutput = null;
         // A prefetched source (P-22) is only worth keeping when this play IS the item it was
         // warmed for — anything else means the operator changed direction and it would never be
@@ -712,7 +733,7 @@ public sealed partial class PlaybackEngine : IDisposable
 
         // Do not start Office for a declined Take. A device interrupt or disconnect
         // cancels the sweep, so returning to the same activity must start a new one.
-        if (_currentActivity != null && !ReferenceEquals(_prewarmActivity, _currentActivity))
+        if (!IsActivityCue && _currentActivity != null && !ReferenceEquals(_prewarmActivity, _currentActivity))
             BeginActivityPrewarm(_currentActivity);
 
         // Program only: the picture is about to change — the transition layer freezes what is on the
@@ -814,6 +835,7 @@ public sealed partial class PlaybackEngine : IDisposable
         }
 
         FileStarted?.Invoke(file);
+        if (IsActivityCue) return true; // Program already preheats its own successor.
         PrefetchNext();
         PrewarmNextPassthroughDocument();
         return true;

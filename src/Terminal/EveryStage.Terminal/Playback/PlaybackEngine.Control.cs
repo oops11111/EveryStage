@@ -168,7 +168,10 @@ public sealed partial class PlaybackEngine
             // The embedded cover itself, scaled to the preview width like any image (the reader fits within
             // the target, so an unbounded height means "scale by width"). The WPS note goes to the Preview
             // heading (CurrentContentNote) instead of shrinking the cover into a card.
-            var cover = OfficeThumbnailReader.Read(file.SourcePath, new System.Drawing.Size(size.Width, size.Width * 8));
+            // Binary Office files have no OOXML thumbnail archive. Keep the missing-file error.
+            var legacy = Path.GetExtension(file.SourcePath).ToLowerInvariant() is ".doc" or ".ppt" or ".xls";
+            var cover = legacy && File.Exists(file.SourcePath) ? null
+                : OfficeThumbnailReader.Read(file.SourcePath, new System.Drawing.Size(size.Width, size.Width * 8));
             _audioVisualFrame = cover ?? AudioVisualRenderer.CreateCoverCard(size, null, System.IO.Path.GetFileName(file.SourcePath),
                 "Office 文档 · 无内嵌封面");
             _output.ContentSurface.SetFrame(_audioVisualFrame);

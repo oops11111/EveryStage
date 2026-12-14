@@ -218,8 +218,15 @@ public sealed partial class PlaybackEngine
         _documentNotice = null;
         _documentDowngraded = false; // DEV-20: a fresh load starts undowngraded.
         _userEndedShow = false;
-        DocumentLiveSync = settings.LiveSync;
+        DocumentLiveSync = !IsActivityCue && settings.LiveSync;
         DocumentFrozen = false;
+        if (IsActivityCue && format != DocumentFormat.Pdf)
+        {
+            _documentMode = DocumentPlaybackMode.Cover;
+            _documentNotice = "下一项 · 文档封面，点「预览下一项」可打开完整预览";
+            ShowOfficeDocumentPreview(file);
+            return;
+        }
         var pdfState = _pendingPdfState;
         int? slide = _pendingSlide;
         switch (format)

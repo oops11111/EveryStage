@@ -114,10 +114,8 @@ public sealed class AppSettings
     /// cross-activity rule itself is unchanged, this only gates whether it runs.)</summary>
     public bool AutoAdvanceToNextActivity { get; set; } = true;
 
-    /// <summary>DEV-24(b): GO 先入 PVW — the GO control (下一项 / Run) loads the next item into
-    /// 预览 (PVW) instead of taking it straight to air. Off by default; the 预览下一项 button
-    /// already exists for the same move on demand.</summary>
-    public bool GoToPreviewFirst { get; set; }
+    /// <summary>Cue the next activity item in a free preview while Program is live.</summary>
+    public bool AutoPreviewNext { get; set; } = true;
 
     /// <summary>DEV-18: FTB 时长 — how long the fade-to-black takes (0 = cut to black at once,
     /// at most 2000 ms). Separate from 上屏淡入 and from every item/PPT transition; the FTB

@@ -389,7 +389,8 @@ public sealed class MainWindow : GradientForm
         };
         _activitiesPanel.RunRequested += RunActivityItem;
         _activitiesPanel.ClickTakesToAir = () => _settingsStore.Current.ClickTakesToAir;
-        _activitiesPanel.GoLoadsPreviewFirst = () => _settingsStore.Current.GoToPreviewFirst; // DEV-24(b)
+        _activitiesPanel.PreviewRequested = PreviewActivityItem;
+        _activitiesPanel.CheckNextPreview = CheckNextActivityPreview;
         // DEV-15: library / activity changes re-check the empty-state banner.
         _filesPanel.ContentChanged = RefreshFirstRunBanner;
         _activitiesPanel.ContentChanged = RefreshFirstRunBanner;
@@ -775,6 +776,7 @@ public sealed class MainWindow : GradientForm
 
     private void ShowPanel(Control panel)
     {
+        if (panel != _activitiesPanel && _activitiesPanel.Parent == _panelHost) ClearActivityCue();
         if (_pageButtons.TryGetValue(panel, out var active)) ModernUi.SetNavActive(_pageButtons.Values, active);
         if (panel.Parent != _panelHost)
         {
@@ -824,6 +826,7 @@ public sealed class MainWindow : GradientForm
     {
         // Program on air (local media or a device cast) → Preview goes silent so monitor audio can
         // never leak into the venue; it comes back when Program stops.
+        if (state != OutputState.Active || _stateMachine.Source != ProgramSource.LocalMedia) ClearActivityCue();
         _preview.Muted = _preview2.Muted = state == OutputState.Active;
         // DEV-18: leaving Active resets the FTB state (a disconnect mid-fade must not leave a
         // dim or a curtain behind for the next show). Entering Active needs no action.
@@ -937,13 +940,71 @@ public sealed class MainWindow : GradientForm
         engine.StateChanged += OnState;
     }
 
-    /// <summary>活动 「下一项 ▶」 / double-click / space: put this item on the big screen, continuing the
+    private (MediaFile Live, MediaFile Next, int Window)? _lastCue;
+
+    private void ClearActivityCue()
+    {
+        _lastCue = null;
+        if (_preview.IsActivityCue) _preview.Stop();
+        if (_preview2.IsActivityCue) _preview2.Stop();
+    }
+
+    private void CheckNextActivityPreview()
+    {
+        // Run on the activity page's existing refresh tick, after the Take decision and
+        // monitor rebinding. Never take a window away from a manual preview or a device.
+        if (_monitorCollapsed || !_settingsStore.Current.AutoPreviewNext ||
+            _stateMachine.State != OutputState.Active || _stateMachine.Source != ProgramSource.LocalMedia ||
+            _previewDock.ProgramWindow is not int program || _playback == null ||
+            _playback.State is PlaybackChannelState.Idle or PlaybackChannelState.Failed)
+        {
+            ClearActivityCue();
+            return;
+        }
+        if (_playback.State == PlaybackChannelState.Loading) return;
+        if (_activitiesPanel.NextCue is not { } cue || !ReferenceEquals(cue.Live, _playback.CurrentFile))
+        {
+            ClearActivityCue();
+            return;
+        }
+
+        int window = 1 - program;
+        if (_lastCue == (cue.Live, cue.Next, window)) return;
+        var preview = WindowEngine(window);
+        if (preview.State != PlaybackChannelState.Idle && !preview.IsActivityCue) return;
+        int index = cue.Activity.Files.IndexOf(cue.Next);
+        if (index < 0) return;
+        _activitiesPanel.AttachPlaybackEngine(preview);
+        if (preview.CueActivityItem(cue.Activity, index))
+        {
+            _lastCue = (cue.Live, cue.Next, window);
+            _previewDock.UseForLocalPlayback(window);
+        }
+    }
+
+    private void PreviewActivityItem(Activity activity, int index)
+    {
+        int window = _previewDock.ProgramWindow is int program ? 1 - program : _previewDock.ActiveWindow;
+        var preview = WindowEngine(window);
+        _previewDock.UseForLocalPlayback(window);
+        _activitiesPanel.AttachPlaybackEngine(preview);
+        preview.RequestPlay(activity, index, PlaybackTrigger.ManualSkip);
+    }
+
+    internal static PlaybackEngine.Snapshot ActivityStart(Activity activity, int index) =>
+        new(activity.Files[index], activity, index, TimeSpan.Zero, Paused: false, FromStart: true);
+
+    /// <summary>活动 「下一项」 / double-click: put this item on the big screen, continuing the
     /// section from there. Without an extended display it plays in Preview instead.</summary>
     private async void RunActivityItem(Activity activity, int index)
     {
         if (index < 0 || index >= activity.Files.Count) return;
-        bool cast = await CastSnapshotAsync(new PlaybackEngine.Snapshot(activity.Files[index], activity, index, TimeSpan.Zero, false),
-            engine => engine.RequestPlay(activity, index, PlaybackTrigger.ManualSkip));
+        var start = ActivityStart(activity, index);
+        bool cast = await CastSnapshotAsync(start, engine =>
+        {
+            _activitiesPanel.AttachPlaybackEngine(engine);
+            engine.RequestPlay(start, PlaybackTrigger.ManualSkip);
+        });
         if (!cast && _playback == null) EnterSection(activity);
     }
 

@@ -66,7 +66,7 @@ public sealed class SettingsPanel : UserControl
     private readonly NumericUpDown _goLiveFade;
     private readonly NumericUpDown _ftbDuration;
     private readonly CheckBox _autoAdvanceCheck;
-    private readonly CheckBox _goPreviewFirstCheck;
+    private readonly CheckBox _autoPreviewNextCheck;
     private readonly Label _keyVisualLabel;
 
     private void UpdateKeyVisualLabel(string? path)
@@ -241,10 +241,10 @@ public sealed class SettingsPanel : UserControl
         output.AddRow("顺序播完后进入下一环节", "环节播完（最后一项的播完后为下一项）时自动进入下一环节；关闭则在环节结束时停住",
             "即时生效", UiForegroundRole.Accent, _autoAdvanceCheck);
         // DEV-24(b): GO loads the next item into PVW first (default off).
-        _goPreviewFirstCheck = new CheckBox { Text = "启用", AutoSize = true, Checked = settings.GoToPreviewFirst };
-        _goPreviewFirstCheck.CheckedChanged += (_, _) => Commit(s => s.GoToPreviewFirst = _goPreviewFirstCheck.Checked, "GO 先入 PVW");
-        output.AddRow("GO 先入 PVW", "GO（下一项）先把下一项载入预览（PVW），再按 Take 上屏；关闭时 GO 直接上屏。「预览下一项」按钮不受此设置影响",
-            "即时生效", UiForegroundRole.Accent, _goPreviewFirstCheck);
+        _autoPreviewNextCheck = new CheckBox { Text = "启用", AutoSize = true, Checked = settings.AutoPreviewNext };
+        _autoPreviewNextCheck.CheckedChanged += (_, _) => Commit(s => s.AutoPreviewNext = _autoPreviewNextCheck.Checked, "自动预览下一项");
+        output.AddRow("自动预览下一项", "活动播出时，空闲预览窗自动载入下一项，不覆盖手动预览。无论是否启用，「下一项」都从头投放。",
+            "即时生效", UiForegroundRole.Accent, _autoPreviewNextCheck);
         _keyVisualLabel = ModernUi.SetForegroundRole(new Label { AutoSize = false, Width = 180, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Height = 30 }, UiForegroundRole.Muted);
         UpdateKeyVisualLabel(settings.MainKeyVisualPath);
         var chooseKeyVisual = new RoundedActionButton { Text = "选择...", Width = 72, Height = 30 };
@@ -654,7 +654,7 @@ public sealed class SettingsPanel : UserControl
             _goLiveFade.Value = Math.Clamp(settings.GoLiveFadeMilliseconds, 0, 2000);
             _ftbDuration.Value = Math.Clamp(settings.FadeToBlackMilliseconds, 0, 2000);
             _autoAdvanceCheck.Checked = settings.AutoAdvanceToNextActivity;
-            _goPreviewFirstCheck.Checked = settings.GoToPreviewFirst;
+            _autoPreviewNextCheck.Checked = settings.AutoPreviewNext;
             UpdateKeyVisualLabel(settings.MainKeyVisualPath);
             foreach (var (action, button) in _hotkeyButtons) button.Keys = settings.HotkeyFor(action);
             if (_globalEmergency != null) _globalEmergency.Checked = settings.GlobalEmergencyStopEnabled;

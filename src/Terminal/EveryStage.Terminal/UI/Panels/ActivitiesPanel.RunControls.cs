@@ -108,11 +108,10 @@ public sealed partial class ActivitiesPanel
     }
 
     /// <summary>设置 · 热键 下一项 / 上一项 (MainWindow), same as the run-sheet buttons.</summary>
-    internal void RunNext() => GoNext();
-    internal void RunPrevious() => GoPrevious();
+    internal void RunNext() { if (!_editing || Parent == null) GoNext(); }
+    internal void RunPrevious() { if (!_editing || Parent == null) GoPrevious(); }
 
-    /// <summary>「下一项 ▶」 / space: put the next item on the big screen — or, with 设置 「GO 先入 PVW」,
-    /// load it into 预览 instead (the same move as 「预览下一项」; Take still takes it to air).</summary>
+    /// <summary>The button and NextItem hotkey always run the indicated item from its head.</summary>
     private void GoNext()
     {
         var order = RunOrder();
@@ -124,7 +123,6 @@ public sealed partial class ActivitiesPanel
             ShowToast?.Invoke(NoNextReason(order, LivePosition(order)), ToastSeverity.Warning, Array.Empty<ToastAction>());
             return;
         }
-        if (GoLoadsPreviewFirst?.Invoke() == true) { PreviewNext(); return; }
         RunRequested?.Invoke(order[next].Activity, order[next].Index);
     }
 
@@ -158,14 +156,19 @@ public sealed partial class ActivitiesPanel
     {
         var order = RunOrder();
         int next = NextPosition(order);
-        if (next < 0 || _playback == null) return;
-        _playback.RequestPlay(order[next].Activity, order[next].Index, PlaybackTrigger.ManualSkip);
+        if (next < 0) return;
+        var item = order[next];
+        if (PreviewRequested != null) PreviewRequested(item.Activity, item.Index);
+        else _playback?.RequestPlay(item.Activity, item.Index, PlaybackTrigger.ManualSkip);
     }
 
     private void UpdateRunControls()
     {
         var order = RunOrder();
         int next = NextPosition(order), live = LivePosition(order);
+        NextCue = live >= 0 && next >= 0
+            ? (order[live].Activity.Files[order[live].Index], order[next].Activity, order[next].Activity.Files[order[next].Index])
+            : null;
         var scenario = CurrentScenario;
         string NumberOf((Activity Activity, int Index) item) =>
             $"{(scenario?.Activities.IndexOf(item.Activity) ?? 0) + 1}.{item.Index + 1}";
