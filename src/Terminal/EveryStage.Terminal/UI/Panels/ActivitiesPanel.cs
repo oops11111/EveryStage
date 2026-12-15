@@ -458,10 +458,14 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         _toolTip.SetToolTip(_runPreviousButton, "回到上一项");
         _toolTip.SetToolTip(_runPreviewButton, "先在预览里看下一项，不上大屏");
         _runControls.Controls.AddRange(new Control[] { nextCaption, _nextName, _runNextButton, _runPreviousButton, _runPreviewButton });
-        _runControls.Layout += (_, _) =>
+        // Size the strip in the page's Layout event, before WinForms docks it. Changing
+        // Height in the strip's own Layout leaves its Top based on the previous height
+        // for one layout pass, so the list can cover the buttons after a width change.
+        Layout += (_, _) =>
         {
+            if (_editing) return;
             int S(int value) => LogicalToDeviceUnits(value);
-            int w = _runControls.ClientSize.Width, gap = S(6), line = S(24);
+            int w = DisplayRectangle.Width, gap = S(6), line = S(24);
             int badge = nextCaption.PreferredWidth;
             bool wrap = w < S(510);
             int y = wrap ? line + gap : gap;
@@ -510,16 +514,12 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         BuildDetailPanel();
 
         // Dock order: the last Top control added sits highest, so the header goes in last.
-        // _detailPanel is added right after _activityRows so that, in the reverse order docking
-        // runs in, its Right dock is processed before the list's Fill — it claims the right edge
-        // first and _activityRows fills what remains (see ActivitiesPanel.Details.cs).
-        // FL-03: _runControls sits between them, so its Bottom dock is processed after the
-        // detail panel's Right dock — it claims the bottom of the list area only, not the full
-        // page width under the detail panel.
+        // Both Fill controls must leave space for the bottom run bar in playback mode
+        // or the right-hand details pane in edit mode. Docking runs in reverse order.
         Controls.Add(_activityRows);
+        Controls.Add(_emptyState);
         Controls.Add(_runControls);
         Controls.Add(_detailPanel);
-        Controls.Add(_emptyState);
         Controls.Add(_tree);
         Controls.Add(columnHeader);
         Controls.Add(header);

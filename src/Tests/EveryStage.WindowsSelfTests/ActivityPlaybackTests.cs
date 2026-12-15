@@ -103,6 +103,30 @@ internal static class ActivityPlaybackTests
         Button ButtonNamed(string name) => panel.Controls.OfType<Panel>().SelectMany(p => p.Controls.OfType<Button>())
             .Single(b => b.Text == name);
         var go = ButtonNamed("下一项 · 从头投放");
+        var rows = panel.Controls.OfType<FlowLayoutPanel>().Single(p => p.Dock == DockStyle.Fill);
+        var bar = go.Parent!;
+        void CheckRunBar()
+        {
+            if (!bar.Visible || bar.Bottom != panel.DisplayRectangle.Bottom || rows.Bottom != bar.Top)
+                throw new InvalidOperationException($"Run bar overlaps the list or clips at {panel.ClientSize}: {rows.Bounds}, {bar.Bounds}.");
+            foreach (Control control in bar.Controls)
+                if (!bar.ClientRectangle.Contains(control.Bounds))
+                    throw new InvalidOperationException($"Run control {control.Text} falls outside {bar.ClientSize}: {control.Bounds}.");
+        }
+        // Check the first layout pass in both directions, including the exact wrap boundary.
+        foreach (int width in new[] { 450, 967, 509, 510, 420 })
+        {
+            host.ClientSize = panel.LogicalToDeviceUnits(new Size(width, 460));
+            CheckRunBar();
+        }
+        var filter = panel.Controls.OfType<Panel>().SelectMany(p => p.Controls.OfType<TextBox>()).Single();
+        filter.Text = "no-matching-activity";
+        var empty = panel.Controls.OfType<Label>().Single(label => label.Dock == DockStyle.Fill);
+        if (!empty.Visible || empty.Bottom != bar.Top)
+            throw new InvalidOperationException("The empty activity list overlaps the run bar.");
+        filter.Clear();
+        CheckRunBar();
+
         int previewed = -1;
         panel.PreviewRequested = (_, index) => previewed = index;
         ButtonNamed("预览下一项").PerformClick();
@@ -112,11 +136,12 @@ internal static class ActivityPlaybackTests
         panel.RunNext();
         if (ran.Count != 1 || go.Visible) throw new InvalidOperationException("Editing left GO active.");
         host.ClientSize = new Size(panel.LogicalToDeviceUnits(792), panel.LogicalToDeviceUnits(510));
-        var rows = panel.Controls.OfType<FlowLayoutPanel>().Single(p => p.Dock == DockStyle.Fill);
         if (rows.Width >= panel.ClientSize.Width) throw new InvalidOperationException("Wide edit mode lost its property pane.");
         ButtonNamed("播控").PerformClick();
+        CheckRunBar();
         if (rows.Width != panel.ClientSize.Width || go.Parent!.Width != rows.Width)
             throw new InvalidOperationException("Program list or run bar still reserved space for the property pane.");
+        Console.WriteLine("PASS: activity run bar stays below the list after resizing, filtering and switching modes");
         ButtonNamed("编排").PerformClick();
         if (rows.HorizontalScroll.Visible || rows.Width >= panel.ClientSize.Width)
             throw new InvalidOperationException("Switching to edit mode retained the wide run list's scroll extent.");
