@@ -495,6 +495,20 @@ internal sealed partial class OfficeApplicationController
     public void ExportSlide(int slide, string path, int width, int height) =>
         _document!.Slides(slide).Export(path, "PNG", width, height);
 
+    /// <summary>The deck's own slide aspect (width/height from PageSetup), or null when it
+    /// cannot be read. Slide-image export must use this: a fixed 16:9 height distorts 4:3
+    /// and portrait decks in the presenter next-slide and preview browsing.</summary>
+    public double? SlideAspect()
+    {
+        try
+        {
+            double width = Convert.ToDouble(_document!.PageSetup.SlideWidth);
+            double height = Convert.ToDouble(_document!.PageSetup.SlideHeight);
+            return width > 0 && height > 0 ? width / height : null;
+        }
+        catch (Exception) { return null; }
+    }
+
     /// <summary>Run once, then resolve the audience window for this presentation.
     /// The operator UI locates the presenter after Program is bound.</summary>
     public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool onProgramDisplay)

@@ -815,7 +815,14 @@ public sealed class SlideShowSession : OfficeSession
             string target = Path.Combine(_imageDirectory, $"{slide}_{width}.png");
             try
             {
-                await Dispatcher.InvokeAsync(() => { Controller.ExportSlide(slide, target, width, width * 9 / 16); return true; }, CallTimeout).ConfigureAwait(false);
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    // Real deck aspect, not a fixed 16:9: 4:3/portrait decks distorted before.
+                    double aspect = Controller.SlideAspect() ?? 16.0 / 9.0;
+                    int height = Math.Max(1, (int)Math.Round(width / aspect));
+                    Controller.ExportSlide(slide, target, width, height);
+                    return true;
+                }, CallTimeout).ConfigureAwait(false);
             }
             catch (Exception) { return null; }
             if (!File.Exists(target)) return null;

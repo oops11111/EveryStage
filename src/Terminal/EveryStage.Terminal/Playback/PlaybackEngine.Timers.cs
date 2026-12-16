@@ -15,6 +15,11 @@ public sealed partial class PlaybackEngine
         // Static images have no natural end. Respect explicit timings (including indefinite).
         if (file.StayDuration == null && duration == TimeSpan.Zero && _currentActivity?.UsesImageTimer(file) == true)
             duration = TimeSpan.FromSeconds(5);
+        // 顺序自动兜底 (2026-12-16): an image/document with 播完后 = 下一项 and no stay
+        // timing anywhere would stall SequentialAuto forever; hold 10 s, then advance.
+        // ManualSelect never reaches here (UsesSequentialStayFallback excludes it).
+        else if (duration == TimeSpan.Zero && _currentActivity?.UsesSequentialStayFallback(file) == true)
+            duration = TimeSpan.FromSeconds(10);
         ArmStayDurationTimer(file, duration, isFreshStart: true);
     }
 

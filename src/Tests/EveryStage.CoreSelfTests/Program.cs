@@ -118,6 +118,7 @@ await RunAsync("File library: legacy bare array loads, saves become the versione
 await RunAsync("Scenario store: a newer schema file is left untouched and refuses saves", () => Task.FromResult(TestScenarioNewerSchema()));
 await RunAsync("Transcode risk: non-MP4 video containers are flagged at import", () => Task.FromResult(TestTranscodeRisk()));
 await RunAsync("Pre-show check: a file flagged as needing transcode is reported", () => Task.FromResult(TestPreShowNeedsTranscode()));
+await RunAsync("Six playback doubts: defaults, stay fallback, no-suite finding", () => Task.FromResult(TestSixPlaybackDoubts()));
 await RunAsync("DEV-16 decode observations: software-only badge needs software evidence and no hardware evidence", () => Task.FromResult(TestDecodePathObservations()));
 
 (bool, string?) TestDecodePathObservations()
@@ -804,6 +805,59 @@ async Task<(bool, string?)> TestIdleGapTimeout()
         return (true, null);
     }
     finally { Directory.Delete(directory, recursive: true); }
+}
+
+(bool, string?) TestSixPlaybackDoubts()
+{
+    // #6: cross-activity auto-advance defaults off; a saved value still wins via JSON.
+    if (new AppSettings().AutoAdvanceToNextActivity)
+        return (false, "AutoAdvanceToNextActivity must default off.");
+    // #4: sequential stay fallback covers image/document + NextItem + no stay timing only.
+    var seq = new Activity { Name = "顺序", DefaultPlayMode = PlayMode.SequentialAuto };
+    var img = new MediaFile { SourcePath = "a.png", Kind = MediaKind.Image, OnCompletion = CompletionAction.NextItem };
+    var doc = new MediaFile { SourcePath = "a.pdf", Kind = MediaKind.Document, OnCompletion = CompletionAction.NextItem };
+    if (!seq.UsesSequentialStayFallback(img) || !seq.UsesSequentialStayFallback(doc))
+        return (false, "Sequential stay fallback must cover image and document NextItem items.");
+    var held = new MediaFile { SourcePath = "a.png", Kind = MediaKind.Image, OnCompletion = CompletionAction.HoldOnLastFrame };
+    if (seq.UsesSequentialStayFallback(held))
+        return (false, "Sequential stay fallback must not fire for HoldOnLastFrame.");
+    var timed = new MediaFile { SourcePath = "a.png", Kind = MediaKind.Image, OnCompletion = CompletionAction.NextItem, StayDuration = TimeSpan.FromSeconds(3) };
+    if (seq.UsesSequentialStayFallback(timed))
+        return (false, "Sequential stay fallback must not override an explicit stay duration.");
+    var manual = new Activity { Name = "手动", DefaultPlayMode = PlayMode.ManualSelect };
+    if (manual.UsesSequentialStayFallback(img))
+        return (false, "Sequential stay fallback must not fire under ManualSelect.");
+    // #3: no suite + no cached conversion reports NoOfficeSuite; cached or suite present passes.
+    string directory = Path.Combine(Path.GetTempPath(), "EveryStage-NoSuiteTests", Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    var oldSuiteProbe = PreShowCheck.OfficeSuiteProbe;
+    var oldCacheProbe = PreShowCheck.ConversionCachedProbe;
+    try
+    {
+        string deck = Path.Combine(directory, "deck.pptx");
+        File.WriteAllBytes(deck, new byte[] { 1 });
+        var file = new MediaFile { SourcePath = deck, Kind = MediaKind.Document };
+        PreShowCheck.OfficeSuiteProbe = _ => false;
+        PreShowCheck.ConversionCachedProbe = _ => false;
+        if (PreShowCheck.Inspect(file) != PreShowProblem.NoOfficeSuite)
+            return (false, "Uncached Office document without a suite must report NoOfficeSuite.");
+        if (PreShowCheck.ShortLabel(PreShowProblem.NoOfficeSuite) != "无套件")
+            return (false, "NoOfficeSuite short label is wrong.");
+        PreShowCheck.ConversionCachedProbe = _ => true;
+        if (PreShowCheck.Inspect(file) == PreShowProblem.NoOfficeSuite)
+            return (false, "A cached conversion must play without a suite.");
+        PreShowCheck.OfficeSuiteProbe = _ => true;
+        PreShowCheck.ConversionCachedProbe = _ => false;
+        if (PreShowCheck.Inspect(file) == PreShowProblem.NoOfficeSuite)
+            return (false, "With a suite installed there is no NoOfficeSuite finding.");
+        return (true, null);
+    }
+    finally
+    {
+        PreShowCheck.OfficeSuiteProbe = oldSuiteProbe;
+        PreShowCheck.ConversionCachedProbe = oldCacheProbe;
+        Directory.Delete(directory, recursive: true);
+    }
 }
 
 if (failures.Count == 0)

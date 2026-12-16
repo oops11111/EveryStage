@@ -236,10 +236,10 @@ public sealed class SettingsPanel : UserControl
         _ftbDuration.ValueChanged += (_, _) => Commit(s => s.FadeToBlackMilliseconds = (int)_ftbDuration.Value, "黑场时长");
         output.AddRow("黑场（FTB）时长", "黑场（FTB）时画面与节目声音一起淡出 / 恢复的时长；0 为直接切黑，最长 2 秒。与「上屏淡入」和项目过场无关",
             "下次黑场生效", UiForegroundRole.Accent, _ftbDuration, ModernUi.SetForegroundRole(new Label { Text = "毫秒", AutoSize = true }, UiForegroundRole.Muted));
-        // DEV-24(a): cross-activity auto-advance switch (default on).
+        // DEV-24(a): cross-activity auto-advance switch (default off since 2026-12-16).
         _autoAdvanceCheck = new CheckBox { Text = "启用", AutoSize = true, Checked = settings.AutoAdvanceToNextActivity };
         _autoAdvanceCheck.CheckedChanged += (_, _) => Commit(s => s.AutoAdvanceToNextActivity = _autoAdvanceCheck.Checked, "顺序播完后进入下一环节");
-        output.AddRow("顺序播完后进入下一环节", "环节播完（最后一项的播完后为下一项）时自动进入下一环节；关闭则在环节结束时停住",
+        output.AddRow("顺序播完后进入下一环节", "默认关闭：环节结束时停住等操作员。开启后环节播完（最后一项的播完后为下一项）时自动进入下一环节",
             "即时生效", UiForegroundRole.Accent, _autoAdvanceCheck);
         // DEV-24(b): GO loads the next item into PVW first (default off).
         _autoPreviewNextCheck = new CheckBox { Text = "启用", AutoSize = true, Checked = settings.AutoPreviewNext };

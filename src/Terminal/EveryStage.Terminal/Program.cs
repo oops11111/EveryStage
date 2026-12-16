@@ -243,6 +243,12 @@ internal sealed class TerminalApplicationContext : ApplicationContext
         // P-17(b): the Data-layer pre-show check asks this probe instead of referencing the
         // Documents layer itself (CoreSelfTests compiles PreShowCheck standalone).
         PreShowCheck.ConversionCachedProbe = path => DocumentConversionCache.Shared.TryGet(path) != null;
+        PreShowCheck.OfficeSuiteProbe = path => DocumentFormats.Of(path) switch
+        {
+            DocumentFormat.Word => OfficeInstallation.HasWriter,
+            DocumentFormat.Presentation => OfficeInstallation.HasPresentation,
+            _ => true,
+        };
 
         var extendedDisplay = MonitorService.GetBoundExtendedDisplay(preferredDeviceName: _settingsStore.Current.PreferredMonitorDeviceName);
         if (extendedDisplay != null) TryBindExtendedDisplay(extendedDisplay);

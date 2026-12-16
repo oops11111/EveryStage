@@ -192,6 +192,11 @@ public sealed partial class FilesPanel
         foreach (var file in importedFiles)
             if (_playback?.CanWarmConversion(file) != false && IsUnconvertedOfficeDocument(file))
                 _ = PrewarmConversionAsync(file.SourcePath);
+        // 导入预检 (2026-12-16): probe every imported video's actual decodeability in the
+        // background (all containers — an .mp4 can hold 10-bit HEVC too) and let the result
+        // replace the extension-only transcode guess on the card and in 开演前检查.
+        var videos = importedFiles.Where(f => f.Kind == MediaKind.Video).ToList();
+        if (videos.Count > 0) _ = ProbeImportedVideosAsync(videos);
         if (audio.Count < all.Count) Refresh_();
 
         string message = "";
@@ -206,12 +211,23 @@ public sealed partial class FilesPanel
         }
         if (needsTranscode.Count > 0)
         {
-            // 这些文件已经导入成功，只是编码不一定能被播放管线解码；只提示、不拦人，
-            // 让操作员有空时离线转码，而不是在导入当口卡住。
+            // 这些文件已经导入成功，只是编码不一定能被播放管线解码；只提示、不拦人。
+            // 后台预检正在实际探测编码，结果更新到文件卡片与开演前检查。
             message += (message.Length > 0 ? "\n\n" : "")
-                + "以下文件已导入，但可能需要转码为 MP4（H.264 + AAC）才能正常播放：\n"
+                + "以下文件已导入，容器可能需要转码为 MP4（H.264 + AAC）才能正常播放，正在后台检测实际编码，结果见文件卡片提示与开演前检查：\n"
                 + string.Join("\n", needsTranscode.Select(file =>
                     $"{Path.GetFileName(file.SourcePath)}：{TranscodeReason(file)}"));
+        }
+        var suiteLess = importedFiles.Where(f => f.Kind == MediaKind.Document
+            && Documents.DocumentFormats.Of(f.SourcePath) is Documents.DocumentFormat.Word or Documents.DocumentFormat.Presentation
+            && !(Documents.DocumentFormats.Of(f.SourcePath) == Documents.DocumentFormat.Word
+                ? Documents.OfficeInstallation.HasWriter
+                : Documents.OfficeInstallation.HasPresentation)).ToList();
+        if (suiteLess.Count > 0)
+        {
+            message += (message.Length > 0 ? "\n\n" : "")
+                + "本机未安装 WPS/Office，以下文档已导入但无法直通或转换播放，请先另存为 PDF 再导入（已有转换缓存的不受影响）：\n"
+                + string.Join("\n", suiteLess.Select(f => Path.GetFileName(f.SourcePath)));
         }
         if (duplicates.Count > 0)
         {
@@ -247,6 +263,43 @@ public sealed partial class FilesPanel
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceError("Pre-conversion failed for {0}: {1}", sourcePath, ex);
+        }
+    }
+
+    /// <summary>Background decode probe for imported videos (2026-12-16). The probe result
+    /// replaces the extension-only guess: decodable clears the flag, undecodable sets it with
+    /// the concrete codec reason. Saves once and refreshes the cards on the UI thread.
+    /// Never throws; a probe failure leaves the import-time guess as it was.</summary>
+    private async Task ProbeImportedVideosAsync(List<MediaFile> videos)
+    {
+        try
+        {
+            bool changed = false;
+            foreach (var file in videos)
+            {
+                var (ok, reason) = await Task.Run(() =>
+                    EveryStage.Rendering.Decode.VideoDecodeProbe.Probe(file.SourcePath)).ConfigureAwait(false);
+                if (ok && file.NeedsTranscode)
+                {
+                    file.NeedsTranscode = false;
+                    file.TranscodeReason = null;
+                    changed = true;
+                }
+                else if (!ok && (!file.NeedsTranscode || file.TranscodeReason != reason))
+                {
+                    file.NeedsTranscode = true;
+                    file.TranscodeReason = reason;
+                    changed = true;
+                }
+            }
+            if (!changed) return;
+            _library.Save();
+            if (IsHandleCreated && !IsDisposed)
+                BeginInvoke(() => { if (!IsDisposed) Refresh_(); });
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("Video import probe failed: {0}", ex);
         }
     }
 

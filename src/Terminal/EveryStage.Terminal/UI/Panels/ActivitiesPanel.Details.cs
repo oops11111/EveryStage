@@ -282,7 +282,7 @@ public sealed partial class ActivitiesPanel
         _detailCompletionCombo.SelectedIndexChanged += (_, _) => CommitDetailCompletionAction();
         _detailCompletionNote.AutoSize = false;
         _detailCompletionNote.Width = 256;
-        _detailCompletionNote.Height = 30;
+        _detailCompletionNote.Height = 45;
         ModernUi.SetForegroundRole(_detailCompletionNote, UiForegroundRole.Muted);
         _detailCompletionNote.Text = "循环放映时放映不会结束，播完后不执行；关闭循环放映或取消自动推进后恢复。";
         ConfigureGroup(_detailCompletionGroup);
@@ -910,7 +910,16 @@ public sealed partial class ActivitiesPanel
         }
         bool loopBlocks = file != null && CompletionBlockedByLoop(file);
         _detailCompletionCombo.Enabled = file != null && !locked && !loopBlocks;
-        _detailCompletionNote.Visible = loopBlocks;
+        // Effective-behaviour note (2026-12-16): group modes only govern 播完后 = 下一项;
+        // any other completion is treated as manual (no preheat, no failure skip). Say so
+        // where the operator sets it, instead of leaving it to be discovered live.
+        bool groupManual = !loopBlocks && file != null
+            && _detailActivity?.DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop
+            && file.OnCompletion != CompletionAction.NextItem;
+        _detailCompletionNote.Text = loopBlocks
+            ? "循环放映时放映不会结束，播完后不执行；关闭循环放映或取消自动推进后恢复。"
+            : "本环节为组模式：播完后不是「下一项」时按手动处理（不预热下一项、播放失败不自动跳过），组循环/组停只管「下一项」。";
+        _detailCompletionNote.Visible = loopBlocks || groupManual;
         _detailStayCheck.Enabled = file != null && !locked && IsStayDurationApplicable(file);
         _detailStaySeconds.Enabled = file != null && !locked && IsStayDurationApplicable(file) && file.StayDuration.HasValue;
         _detailFadeCheck.Enabled = file != null && !locked;

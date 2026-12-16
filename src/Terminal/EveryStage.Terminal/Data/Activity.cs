@@ -26,6 +26,16 @@ public sealed class Activity
         DefaultPlayMode is PlayMode.GroupOnce or PlayMode.GroupLoop && file.Kind == MediaKind.Image &&
         file.OnCompletion is CompletionAction.NextItem or CompletionAction.Stop or CompletionAction.Loop;
 
+    /// <summary>顺序自动下图片/文档未设停留时长时的兜底计时（2026-12-16）：这类内容没有自然
+    /// 结束点，未设计时时顺序自动会永久卡在该项。只覆盖「播完后 = 下一项」且无文件级停留、
+    /// 无设置默认停留的情形；手动点选仍无限停留。文档设了每页秒数时走文档自动翻页计时，
+    /// 不经此兜底。</summary>
+    internal bool UsesSequentialStayFallback(MediaFile file) =>
+        (file.PlayModeOverride ?? DefaultPlayMode) == PlayMode.SequentialAuto
+        && file.Kind is MediaKind.Image or MediaKind.Document
+        && file.OnCompletion == CompletionAction.NextItem
+        && file.StayDuration == null;
+
     public Guid Id { get; init; } = Guid.NewGuid();
     public required string Name { get; set; }
     public bool IsCollapsed { get; set; }

@@ -1,6 +1,6 @@
 namespace EveryStage.Terminal.Data;
 
-public enum PreShowProblem { Missing, Unreadable, UnsupportedFormat, Spreadsheet, NeedsTranscode, NotConverted }
+public enum PreShowProblem { Missing, Unreadable, UnsupportedFormat, Spreadsheet, NeedsTranscode, NotConverted, NoOfficeSuite }
 
 /// <summary>One file of the scenario that will not play as it stands.</summary>
 public sealed record PreShowFinding(Activity Activity, int Index, MediaFile File, PreShowProblem Problem);
@@ -46,6 +46,11 @@ public static class PreShowCheck
             // The specific reason rides on the file itself (MediaFile.TranscodeReason); Describe
             // below only has the enum, so it stays generic.
             if (file.NeedsTranscode) return PreShowProblem.NeedsTranscode;
+            // Stronger than NotConverted: no WPS/Office on this machine at all, so neither
+            // passthrough nor conversion can run — only an already-cached conversion plays.
+            // Say so before the show, with the way out (save as PDF), instead of failing at
+            // Take time. Checked before NotConverted, which it subsumes.
+            if (IsOfficeDocumentWithoutSuite(file)) return PreShowProblem.NoOfficeSuite;
             // Same hint tier as NeedsTranscode, checked just as late: an Office document with no
             // cached conversion still plays, but its first open pays the cold-start conversion
             // wait on the spot (性能审查 P-17). Imports pre-convert in the background, so in
@@ -69,6 +74,24 @@ public static class PreShowCheck
     /// simply never reported.</summary>
     public static Func<string, bool>? ConversionCachedProbe { get; set; }
 
+    /// <summary>Answers "can this Office document be opened/converted on this machine?" —
+    /// wired once at startup (Program.cs) to the suite registration check, same injection
+    /// reason as <see cref="ConversionCachedProbe"/>. Null (never wired) means "unknown",
+    /// and NoOfficeSuite is then simply never reported.</summary>
+    public static Func<string, bool>? OfficeSuiteProbe { get; set; }
+
+    private static bool IsOfficeDocumentWithoutSuite(MediaFile file)
+    {
+        if (file.Kind != MediaKind.Document) return false;
+        if (OfficeSuiteProbe is not { } probe) return false;
+        var format = EveryStage.Terminal.Documents.DocumentFormats.Of(file.SourcePath);
+        if (format is not (EveryStage.Terminal.Documents.DocumentFormat.Word or EveryStage.Terminal.Documents.DocumentFormat.Presentation))
+            return false;
+        if (probe(file.SourcePath)) return false;
+        // A cached conversion still plays without any suite; only uncached documents are stuck.
+        return ConversionCachedProbe?.Invoke(file.SourcePath) != true;
+    }
+
     private static bool IsUnconvertedOfficeDocument(MediaFile file)
     {
         if (file.Kind != MediaKind.Document) return false;
@@ -86,6 +109,7 @@ public static class PreShowCheck
         PreShowProblem.Spreadsheet => "表格不能直接播放，请另存为 PDF",
         PreShowProblem.NeedsTranscode => "视频容器可能不受支持，可能需要转码为 MP4（H.264 + AAC）才能播放",
         PreShowProblem.NotConverted => "Office 文档未预转换，首次打开会等待转换",
+        PreShowProblem.NoOfficeSuite => "本机未安装 WPS/Office，此文档无法直通或转换播放，请先另存为 PDF 再导入（已有转换缓存的不受影响）",
         _ => "格式不支持",
     };
 
@@ -95,6 +119,7 @@ public static class PreShowCheck
         PreShowProblem.Unreadable => "无法读取",
         PreShowProblem.NeedsTranscode => "需转码",
         PreShowProblem.NotConverted => "未预转换",
+        PreShowProblem.NoOfficeSuite => "无套件",
         _ => "格式不支持",
     };
 }

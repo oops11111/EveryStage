@@ -596,7 +596,7 @@ internal sealed class ActivityRowView : Control
         if (file.IsBackgroundAudio) return "贯穿本环节";
         if (file.Kind is MediaKind.Image or MediaKind.Document)
             return file.StayDuration is { } stay ? $"停留 {stay.TotalSeconds:0} 秒"
-                : _activity.UsesImageTimer(file) ? "默认计时" : file.Kind == MediaKind.Image ? "默认停留" : "手动翻页";
+                : _activity.UsesImageTimer(file) || _activity.UsesSequentialStayFallback(file) ? "默认计时" : file.Kind == MediaKind.Image ? "默认停留" : "手动翻页";
         return "播完";
     }
 
@@ -604,7 +604,8 @@ internal sealed class ActivityRowView : Control
     private string AfterText(MediaFile file)
     {
         if (file.IsBackgroundAudio) return "继续播放";
-        if (file.Kind is MediaKind.Image or MediaKind.Document && file.StayDuration == null && !_activity.UsesImageTimer(file)) return "停留";
+        if (file.Kind is MediaKind.Image or MediaKind.Document && file.StayDuration == null
+            && !_activity.UsesImageTimer(file) && !_activity.UsesSequentialStayFallback(file)) return "停留";
         return file.OnCompletion switch
         {
             CompletionAction.Loop => "循环",

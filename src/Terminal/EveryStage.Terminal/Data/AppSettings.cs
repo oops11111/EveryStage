@@ -109,10 +109,10 @@ public sealed class AppSettings
     public bool ClickTakesToAir { get; set; }
 
     /// <summary>DEV-24(a): 顺序播完后进入下一环节 — when an activity's last item completes with
-    /// 播完后 = 下一项, the show advances into the next activity instead of stopping. On by
-    /// default; turning it off stops at the activity boundary. (No policy re-vote: the
-    /// cross-activity rule itself is unchanged, this only gates whether it runs.)</summary>
-    public bool AutoAdvanceToNextActivity { get; set; } = true;
+    /// 播完后 = 下一项, the show advances into the next activity instead of stopping. Off by
+    /// default since 2026-12-16: a live show must not cross an activity boundary unnoticed;
+    /// turning it on restores the unattended flow. A saved value always wins.</summary>
+    public bool AutoAdvanceToNextActivity { get; set; }
 
     /// <summary>Cue the next activity item in a free preview while Program is live.</summary>
     public bool AutoPreviewNext { get; set; } = true;
