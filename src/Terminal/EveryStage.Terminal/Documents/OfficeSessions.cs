@@ -756,7 +756,14 @@ public sealed class SlideShowSession : OfficeSession
     }
 
     private bool _editorOpened;
-    private protected override bool MayHaveEdits => _editorOpened || VisiblePresenterDocument;
+
+    // The visible presenter document is opened read-only (OpenCore passes
+    // readOnly: VisiblePresenterDocument) and its frame is hidden while the show
+    // runs, so it cannot carry operator edits — but WPS still flips Saved just
+    // for running the show. Counting it here made every exit with WPS presenter
+    // compatibility on stop at a save prompt for a document that cannot be
+    // saved. Only the real editor (EnterEditAsync, reopened writable) counts.
+    private protected override bool MayHaveEdits => _editorOpened;
 
     /// <summary>Whether the editor has unsaved changes (ask before reloading).</summary>
     public Task<bool> EditorIsDirtyAsync() => IsDirtyAsync();
@@ -1185,7 +1192,15 @@ public sealed class OfficeSessionManager
             {
                 if (ConfirmSaveOnClose == null) return KeepOpen("请先保存修改。");
                 decision = await ConfirmSaveOnClose(session);
-                if (decision == null) return KeepOpen(null);
+                if (decision == null)
+                {
+                    // Dismissing the prompt vetoes the close without a toast (the
+                    // operator just chose that), but leave a log line: an exit
+                    // cancelled this way used to be indistinguishable from a hang.
+                    _log.LogEvent("close_blocked", session.SourcePath, session.SuiteName, session.Version,
+                        "保存确认被关闭，未选择保存或丢弃。");
+                    return KeepOpen(null);
+                }
             }
             await session.CloseAsync(saveChanges: decision == true, discardChanges: decision == false);
         }
