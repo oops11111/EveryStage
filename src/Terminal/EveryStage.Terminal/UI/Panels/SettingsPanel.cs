@@ -58,6 +58,7 @@ public sealed class SettingsPanel : UserControl
     private readonly CheckBox _keepOriginalByDefault;
     private readonly CheckBox _passthroughEnabled;
     private readonly ComboBox _passthroughSuite;
+    private readonly CheckBox _wpsPresenterCompatibility;
     private readonly CheckBox _passthroughPreheatDocuments;
     private readonly CheckBox _passthroughPreheatNextShow;
     private readonly ComboBox _completionComboBox;
@@ -282,7 +283,7 @@ public sealed class SettingsPanel : UserControl
         _transitionMilliseconds = new NumericUpDown { Minimum = 100, Maximum = 3000, Increment = 100, Width = 70, Value = Math.Clamp(settings.TransitionMilliseconds, 100, 3000) };
         output.AddRow("大屏过场", "大屏从一项切到下一项时的过渡；PPT 放映启动较慢时，过场会等到放映第一帧出现再显示。活动里每一项可以单独设置",
             "下次切换生效", UiForegroundRole.Accent, _transitionComboBox, _transitionMilliseconds, ModernUi.SetForegroundRole(new Label { Text = "毫秒", AutoSize = true }, UiForegroundRole.Muted));
-        output.AddRow("PPT 没有扩展屏时", "原生放映（含动画）只在扩展屏上进行，避免占用本机屏幕；没有扩展屏时以静态幻灯片预览", null, null,
+        output.AddRow("PPT 没有扩展屏时", "直通放映需要扩展屏。静态模式可在本机翻页，直通预览只显示封面", null, null,
             ModernUi.SetForegroundRole(new Label { Text = "静态幻灯片", AutoSize = true }, UiForegroundRole.Text));
 
         // --- PPT 翻页过场 ---
@@ -298,7 +299,7 @@ public sealed class SettingsPanel : UserControl
         _transitionOnBlack = new CheckBox { Text = "使用", AutoSize = true, Checked = settings.TransitionOnBlackScreen };
         _keepOriginalByDefault = new CheckBox { Text = "保留", AutoSize = true, Checked = settings.KeepOriginalTransitionsByDefault };
         var slides = Section("PPT 翻页过场", "下次翻页生效", UiForegroundRole.Accent);
-        slides.AddRow("转场来源", "统一后，所有演示文稿的翻页动画一致（静态幻灯片和大屏原生放映都适用）；单个文件仍可在「文档播放设置」里改回原转场",
+        slides.AddRow("转场来源", "统一过场只用于静态幻灯片。直通使用文稿自带的转场",
             null, null, _slideTransitionSource);
         slides.MinimumLogicalWidth = 280;
         slides.AddBlock(_slideTransitionPicker);
@@ -318,14 +319,17 @@ public sealed class SettingsPanel : UserControl
         _passthroughSuite.Items.AddRange(new object[] { "自动（优先 WPS）", "WPS", "Microsoft Office" });
         _passthroughSuite.SelectedIndex = (int)settings.PassthroughSuite;
         ModernUi.StyleComboBox(_passthroughSuite);
+        _wpsPresenterCompatibility = new CheckBox { Text = "启用", AutoSize = true,
+            AccessibleName = "WPS 演讲者兼容模式", Checked = settings.WpsPresenterCompatibility };
         _passthroughPreheatDocuments = new CheckBox { Text = "预热", AutoSize = true, Checked = settings.PassthroughPreheatDocuments };
         _passthroughPreheatNextShow = new CheckBox { Text = "预热", AutoSize = true, Checked = settings.PassthroughPreheatNextShow };
         var passthrough = Section("PPT 直通模式", "下次播放生效", UiForegroundRole.Accent);
-        passthrough.AddRow("启用直通模式", "打开后，设为「本地直通」的演示文稿由 WPS/PowerPoint 直接在扩展屏上放映，终端机不采集画面，放映窗口本身就是大屏画面。关闭后，直通条目改走原生放映（画面经终端机采集），并提示", null, null, _passthroughEnabled);
+        passthrough.AddRow("启用直通模式", "启用后，本地直通和自动识别到动画、转场或媒体的文稿由 WPS 或 PowerPoint 直接在扩展屏放映。关闭后统一使用静态幻灯片。", null, null, _passthroughEnabled);
         passthrough.AddRow("直通套件首选", "直通以演讲者视图为中心：优先用所选套件打开并放映；所选套件不可用时用另一套件", null, null, _passthroughSuite);
+        passthrough.AddRow("WPS 演讲者兼容模式", "直通正常但演讲者视图未出现时可试用。跳过 WPS 预热，上屏时打开只读窗口，可能短暂显示编辑界面。请先在非现场环境测试。", null, null, _wpsPresenterCompatibility);
         passthrough.AddRow("预热：打开全部文档", "活动切换后，后台打开本活动里所有直通条目的文档（只打开、不放映），Take 时直接起映；打开失败不影响播出，Take 时现开", null, null, _passthroughPreheatDocuments);
         passthrough.AddRow("预热：下一份文稿", "顺序播放时优先打开下一份直通文稿。上屏时才启动放映，避免提前播放声音或自动翻页", null, null, _passthroughPreheatNextShow);
-        passthrough.AddNote("回退链：直通失败 → 原生放映 → 静态幻灯片，每步都提示。直通下翻页在演讲者视图里，终端机不遥控；内嵌音频淡出做不到（黑场只盖画面，声音照常）。");
+        passthrough.AddNote("直通失败时改用静态幻灯片。上屏后点「演讲者视图」可重新唤起套件窗口。直通时黑场只遮盖画面，声音继续播放。");
 
         // --- 网络与设备 ---
         _deviceNameTextBox = ModernUi.SetBackgroundRole(ModernUi.SetForegroundRole(
@@ -562,6 +566,7 @@ public sealed class SettingsPanel : UserControl
         _keepOriginalByDefault.CheckedChanged += (_, _) => Commit(s => s.KeepOriginalTransitionsByDefault = _keepOriginalByDefault.Checked, "新文件默认保留原转场");
         _passthroughEnabled.CheckedChanged += (_, _) => Commit(s => s.PassthroughEnabled = _passthroughEnabled.Checked, "直通模式");
         _passthroughSuite.SelectedIndexChanged += (_, _) => Commit(s => s.PassthroughSuite = (PassthroughSuitePreference)_passthroughSuite.SelectedIndex, "直通套件首选");
+        _wpsPresenterCompatibility.CheckedChanged += (_, _) => Commit(s => s.WpsPresenterCompatibility = _wpsPresenterCompatibility.Checked, "WPS 演讲者兼容模式");
         _passthroughPreheatDocuments.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatDocuments = _passthroughPreheatDocuments.Checked, "直通预热文档");
         _passthroughPreheatNextShow.CheckedChanged += (_, _) => Commit(s => s.PassthroughPreheatNextShow = _passthroughPreheatNextShow.Checked, "直通预热下一份文稿");
     }

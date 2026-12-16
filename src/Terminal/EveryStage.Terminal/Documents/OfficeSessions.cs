@@ -155,7 +155,7 @@ public abstract class OfficeSession
     public Task EnsureOpenAsync(DocumentPlaybackSettings settings) => OpenTask ??= OpenAsync(settings);
 
     /// <summary>Open progress for the operator-facing notice (DEV-02): the engine sets this while it
-    /// awaits the open, and the open chain reports "正在打开…" / "正在原生播放…" (null when done).
+    /// awaits the open, and the open chain reports "正在打开…" / "正在直通放映…" (null when done).
     /// Invoked from the open chain's own thread — the engine marshals it to the UI thread.</summary>
     public Action<string?>? OpenProgress { get; set; }
 
@@ -389,11 +389,9 @@ public sealed class SlideShowSession : OfficeSession
     /// timed slides as asked. Set before the session opens; applies to every (re)start of the show.</summary>
     public (bool Unify, bool KeepMorph, bool KeepAutoAdvance) TransitionPolicy { get; set; }
 
-    /// <summary>Passthrough: the show window goes directly on the extended display (presenter view
-    /// on, no capture) instead of being captured behind the Terminal's output. Set before the
-    /// session opens; a show started captured can never become direct without a restart, and a
-    /// direct show adopted for a captured play is refused for the same reason.</summary>
-    public bool DirectToScreen { get; set; }
+    /// <summary>Only direct sessions can start a show. Captured slide shows are retired.</summary>
+    public bool DirectToScreen { get; init; }
+    internal bool VisiblePresenterDocument { get; init; }
 
     // Preheat opens the document only. Only a Take starts a direct show.
     private readonly DeferredShowStart _directStart = new();
@@ -406,8 +404,7 @@ public sealed class SlideShowSession : OfficeSession
     /// <summary>Slides that kept their own transition (1-based); EveryStage adds none going to them.</summary>
     public IReadOnlySet<int> SlidesWithOwnTransition { get; private set; } = new HashSet<int>();
 
-    /// <summary>Where the show window is placed before the first frame (set by the manager).</summary>
-    internal Rectangle InitialBounds { get; set; }
+    /// <summary>Start page requested for the first Take.</summary>
     internal int InitialSlide { get; set; } = 1;
     internal int? EndSlide { get; set; }
     internal bool Loop { get; set; }
@@ -424,21 +421,18 @@ public sealed class SlideShowSession : OfficeSession
 
     private protected override void OpenCore(DocumentPlaybackSettings settings)
     {
-        Controller.OpenPresentation(SourcePath, withWindow: false);
+        Controller.OpenPresentation(SourcePath, withWindow: VisiblePresenterDocument, readOnly: VisiblePresenterDocument);
+        if (VisiblePresenterDocument) LogEvent("wps_presenter_document", "visible=true readOnly=true");
         SlideCount = Controller.SlideCount;
         if (SlideCount <= 0) throw new OfficeOperationException(OfficeStage.OpenFile, SuiteName, Version, "演示文稿没有幻灯片。");
     }
 
     private protected override async Task AfterOpenAsync(DocumentPlaybackSettings settings)
     {
-        if (DirectToScreen)
-        {
-            await ApplyTransitionPolicyAsync().ConfigureAwait(false);
-            SetStatus(OfficeSessionStatus.Ready, "已预热，等待上屏");
-            LogEvent("show_preheated", $"slide={InitialSlide}");
-            return;
-        }
-        await StartShowAsync(InitialSlide, InitialBounds, logTiming: true).ConfigureAwait(false);
+        if (!DirectToScreen) throw new InvalidOperationException("放映仅支持本地直通。");
+        await ApplyTransitionPolicyAsync().ConfigureAwait(false);
+        SetStatus(OfficeSessionStatus.Ready, "已预热，等待上屏");
+        LogEvent("show_preheated", $"slide={InitialSlide}");
     }
 
     internal Task<bool> EnsureDirectShowAsync(DocumentPlaybackSettings settings, Rectangle bounds, Func<bool> current)
@@ -489,41 +483,65 @@ public sealed class SlideShowSession : OfficeSession
     private async Task StartShowAsync(int slide, Rectangle bounds, bool logTiming = false)
     {
         _bounds = bounds;
-        ReportOpenProgress(DirectToScreen ? "正在直通放映…" : "正在原生播放…");
+        if (!DirectToScreen) throw new InvalidOperationException("放映仅支持本地直通。");
+        ReportOpenProgress("正在直通放映…");
         long stripMs = await ApplyTransitionPolicyAsync().ConfigureAwait(false);
         long showMs = 0;
         IntPtr window;
         var showStage = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            window = await Dispatcher.InvokeAsync(() => Controller.StartSlideShow(slide, EndSlide, Loop, bounds, DirectToScreen, OnProgramDisplay), CallTimeout).ConfigureAwait(false);
+            window = await Dispatcher.InvokeAsync(() => Controller.StartSlideShow(slide, EndSlide, Loop, bounds, OnProgramDisplay), CallTimeout).ConfigureAwait(false);
+        }
+        catch (OfficeOperationException ex) when (ex.Stage == OfficeStage.GetWindow)
+        {
+            LogEvent("show_window_unresolved", Controller.WindowDiagnostics);
+            throw;
         }
         catch (TimeoutException ex) { throw new OfficeOperationException(OfficeStage.StartSlideShow, SuiteName, Version, ex.Message, ex); }
         showMs = showStage.ElapsedMilliseconds;
         _showWindow = window;
         ShowRunning = true;
-        if (!DirectToScreen) StartCapture(window, null);
         await RefreshPositionAsync().ConfigureAwait(false);
         if (!ShowRunning || Status is OfficeSessionStatus.Failed or OfficeSessionStatus.Ended or OfficeSessionStatus.Closed)
             throw Error ?? new OfficeOperationException(OfficeStage.StartSlideShow, SuiteName, Version, "放映启动时已结束");
         SetStatus(OfficeSessionStatus.Ready);
-        if (DirectToScreen) StartHealthChecks();
-        LogEvent("show_started", $"slide={slide} bounds={bounds}");
+        StartHealthChecks();
+        LogEvent("show_started", $"slide={slide} bounds={bounds} presenterRequested={Controller.PresenterRequested} visiblePresenterDocument={VisiblePresenterDocument} window={Controller.WindowResolution}");
         // Change 3: one summary event per first open, so a slow Take can be told apart by stage.
         if (logTiming) LogEvent("show_open_timing", $"start={_appStartMs}ms open={_openFileMs}ms strip={stripMs}ms show={showMs}ms");
     }
 
-    /// <summary>Adopt-path liveness: the parked show's process may have died since the health tick
-    /// last saw it. A dead session is never resurrected — the caller cold-starts instead. Never
-    /// throws: an unanswerable session counts as dead. A live session also refreshes its position,
-    /// so the caller navigates from a fresh slide number.</summary>
-    internal async Task<bool> VerifyAliveForAdoptAsync()
+    /// <summary>Only a positive answer can authorize handoff. Retry an unanswered
+    /// poll during Office startup without calling Run a second time.</summary>
+    internal async Task<bool> VerifyAliveForAdoptAsync(Func<bool>? current = null)
     {
-        bool alive;
-        try { alive = await Dispatcher.InvokeAsync(() => Controller.ApplicationAlive && Controller.ShowRunning, TimeSpan.FromSeconds(3)).ConfigureAwait(false); }
-        catch (Exception) { return false; }
-        if (alive) await RefreshPositionAsync().ConfigureAwait(false);
-        return alive;
+        var deadline = Environment.TickCount64 + 3000;
+        int retries = 0;
+        while (Status == OfficeSessionStatus.Ready && ShowRunning && current?.Invoke() != false)
+        {
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0) break;
+            bool? running;
+            try
+            {
+                running = await Dispatcher.InvokeAsync<bool?>(() => Controller.ApplicationAlive
+                    ? Controller.ReadShowRunning() : false, TimeSpan.FromMilliseconds(remaining));
+            }
+            catch (TimeoutException) { break; }
+            if (running == false || current?.Invoke() == false) return false;
+            if (running == true)
+            {
+                await RefreshPositionAsync();
+                if (retries > 0) LogEvent("show_ready_after_retry", $"retries={retries}");
+                return Status == OfficeSessionStatus.Ready && ShowRunning;
+            }
+            retries++;
+            await Task.Delay(100);
+        }
+        if (Status == OfficeSessionStatus.Ready && ShowRunning && current?.Invoke() != false)
+            throw new OfficeOperationException(OfficeStage.Control, SuiteName, Version, "等待放映状态超时，演示程序忙或未响应");
+        return false;
     }
 
     /// <summary>Moves the show to new output bounds (Program attached / detached). A direct show
@@ -544,9 +562,44 @@ public sealed class SlideShowSession : OfficeSession
         if (DirectToScreen && OnProgramDisplay)
         {
             OfficeApplicationController.PlaceShowWindowDirect(window, bounds);
-            Controller.ActivatePresenterView(bounds);
         }
         else OfficeApplicationController.PlaceShowWindow(window, bounds);
+    }
+
+    internal bool CanActivatePresenter => DirectToScreen && OnProgramDisplay && HasLiveDirectWindow;
+
+    internal bool TryActivatePresenter(Rectangle operatorArea) =>
+        CanActivatePresenter && Controller.ActivatePresenterView(_showWindow, _bounds, operatorArea);
+
+    internal void ReportPresenterActivation(bool activated) =>
+        LogEvent(activated ? "presenter_activated" : "presenter_not_activated",
+            $"status={Controller.PresenterStatus} {Controller.PresenterDiagnostics}");
+
+    internal string PresenterFailureMessage => Controller.PresenterStatus switch
+    {
+        PresenterResult.UnsafeDisplay => "无法区分操作屏与观众屏，请把终端机放在操作屏并确认扩展显示。",
+        PresenterResult.Ambiguous => "检测到演讲者窗口，无法确认它在操作屏上。请检查放映软件的「放映到」设置。",
+        PresenterResult.FocusDenied => $"已找到 {SuiteName} 演讲者窗口，未能切到前台。请在操作屏使用 Alt+Tab 切换。",
+        _ => $"未找到 {SuiteName} 演讲者窗口。请点击「演讲者视图」重试，或在下次放映前勾选「显示演讲者视图」。",
+    };
+
+    private int _presenterRequestPending;
+
+    internal async Task RequestPresenterAsync(bool manual, bool tryMenu)
+    {
+        if (!CanActivatePresenter || Interlocked.Exchange(ref _presenterRequestPending, 1) != 0) return;
+        try
+        {
+            var audience = _showWindow;
+            long deadline = Environment.TickCount64 + 3000;
+            bool Current() => Environment.TickCount64 < deadline && audience == _showWindow && CanActivatePresenter
+                && Controller.PresenterStatus == PresenterResult.NotFound;
+            string result = await Dispatcher.InvokeAsync(() => Controller.RequestPresenterView(Current, tryMenu),
+                TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            LogEvent("presenter_requested", $"manual={manual} {result}");
+        }
+        catch (Exception ex) { LogEvent("presenter_request_failed", ex.Message); }
+        finally { Volatile.Write(ref _presenterRequestPending, 0); }
     }
 
     private int _pollingPosition;
@@ -622,13 +675,12 @@ public sealed class SlideShowSession : OfficeSession
         {
             var bounds = _bounds;
             bool alive;
-            (window, alive) = await Dispatcher.InvokeAsync(() => (Controller.RefindShowWindow(bounds), Controller.ApplicationAlive), CallTimeout).ConfigureAwait(false);
+            (window, alive) = await Dispatcher.InvokeAsync(() => (Controller.RefindShowWindow(), Controller.ApplicationAlive), CallTimeout).ConfigureAwait(false);
             if (!alive) { OnApplicationExited(); return; }
             if (window != IntPtr.Zero && window != _showWindow && Status == OfficeSessionStatus.Ready)
             {
                 _showWindow = window;
                 PlaceShowWindow(window, bounds);
-                if (!DirectToScreen) StartCapture(window, null);
                 LogEvent("show_window_reattached", reason);
                 return;
             }
@@ -700,7 +752,7 @@ public sealed class SlideShowSession : OfficeSession
     }
 
     private bool _editorOpened;
-    private protected override bool MayHaveEdits => _editorOpened;
+    private protected override bool MayHaveEdits => _editorOpened || VisiblePresenterDocument;
 
     /// <summary>Whether the editor has unsaved changes (ask before reloading).</summary>
     public Task<bool> EditorIsDirtyAsync() => IsDirtyAsync();
@@ -827,7 +879,8 @@ public sealed class OfficeSessionManager
 
     public WriterSession AcquireWriter(string path, OfficeSuite suite) => Acquire(path, DocumentFormat.Word, () => new WriterSession(path, suite, _log));
 
-    public SlideShowSession AcquireSlideShow(string path, OfficeSuite suite, int startSlide, int? endSlide, bool loop, bool forProgram, Rectangle programBounds, bool directToScreen = false)
+    public SlideShowSession AcquireSlideShow(string path, OfficeSuite suite, int startSlide, int? endSlide, bool loop, bool forProgram, Rectangle programBounds, bool directToScreen = false,
+        bool visiblePresenterDocument = false)
     {
         if (_parked != null && string.Equals(_parked.SourcePath, path, StringComparison.OrdinalIgnoreCase))
         {
@@ -842,15 +895,16 @@ public sealed class OfficeSessionManager
             // for a different file is left alone — parking another show closes it in its turn.
             ReleaseParkedSession();
         }
-        var session = TryAdoptPrewarmedDocument(path, suite, directToScreen)
+        var session = TryAdoptPrewarmedDocument(path, suite, directToScreen, visiblePresenterDocument)
             ?? Acquire(path, DocumentFormat.Presentation, () => new SlideShowSession(path, suite, _log)
             {
                 InitialSlide = startSlide,
                 EndSlide = endSlide,
                 Loop = loop,
-                InitialBounds = forProgram ? programBounds : ParkingBounds,
                 DirectToScreen = directToScreen,
+                VisiblePresenterDocument = visiblePresenterDocument,
             }, candidate => candidate.Suite == suite && candidate.DirectToScreen == directToScreen
+                && candidate.VisiblePresenterDocument == visiblePresenterDocument
                 && (!directToScreen || candidate.CanConfigureDirectShow
                     || (candidate.EndSlide == endSlide && candidate.Loop == loop)));
         // Both a held document and a still-opening sweep share this path. Only the
@@ -929,7 +983,7 @@ public sealed class OfficeSessionManager
     /// it was preheated. Ownership moves from the hold list to the caller without changing
     /// References; the caller starts the deferred show. A same-file hold that fails any check is
     /// released here, so two sessions never hold the file; holds for other files are untouched.</summary>
-    private SlideShowSession? TryAdoptPrewarmedDocument(string path, OfficeSuite suite, bool directToScreen)
+    private SlideShowSession? TryAdoptPrewarmedDocument(string path, OfficeSuite suite, bool directToScreen, bool visiblePresenterDocument)
     {
         int index = _prewarmedDocuments.FindIndex(held =>
             string.Equals(held.Session.SourcePath, path, StringComparison.OrdinalIgnoreCase));
@@ -940,6 +994,7 @@ public sealed class OfficeSessionManager
             && held.Session.Status == OfficeSessionStatus.Ready
             && held.Session.ShowDeferred
             && held.Session.DirectToScreen == directToScreen
+            && held.Session.VisiblePresenterDocument == visiblePresenterDocument
             && FileIdentityMatches(path, held.Length, held.LastWriteTicks);
         if (!matches)
         {
@@ -968,9 +1023,10 @@ public sealed class OfficeSessionManager
 
     /// <summary>Closes every preheated document — the activity changed or output stopped.
     /// Idempotent; never blocks.</summary>
-    public void ReleasePrewarmedDocuments(bool? nextOnly = null)
+    public void ReleasePrewarmedDocuments(bool? nextOnly = null, OfficeSuite? suite = null)
     {
-        var held = _prewarmedDocuments.Where(entry => nextOnly == null || entry.NextOnly == nextOnly).ToArray();
+        var held = _prewarmedDocuments.Where(entry => (nextOnly == null || entry.NextOnly == nextOnly)
+            && (suite == null || entry.Session.Suite == suite)).ToArray();
         foreach (var entry in held)
         {
             _prewarmedDocuments.Remove(entry);

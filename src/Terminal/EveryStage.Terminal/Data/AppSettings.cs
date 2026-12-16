@@ -155,15 +155,17 @@ public sealed class AppSettings
     // --- PPT 直通模式 ---
 
     /// <summary>Master switch for local passthrough: a presentation whose item mode is 直通
-    /// runs directly on the extended display. Off by default: passthrough is opt-in per item
-    /// and unproven on a real machine. Off means a 直通 item falls back to the captured native
-    /// show, with a notice.</summary>
+    /// runs on the extended display. Disabled by default. When off, all decks use static slides.</summary>
     public bool PassthroughEnabled { get; set; }
 
     /// <summary>Which slide-show engine a passthrough show prefers. Auto prefers WPS (passthrough
     /// is built around WPS's presenter view); the other engine is used when the preferred one is
     /// not installed.</summary>
     public PassthroughSuitePreference PassthroughSuite { get; set; } = PassthroughSuitePreference.Auto;
+
+    /// <summary>Open a visible read-only WPS document only at Take for suites
+    /// that do not create their presenter UI from a hidden automation document.</summary>
+    public bool WpsPresenterCompatibility { get; set; }
 
     /// <summary>Preheat: open every passthrough presentation in the activity in the background
     /// (document-level, all of them). A failed file never blocks the others or playback.</summary>

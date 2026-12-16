@@ -2,6 +2,49 @@ using EveryStage.Terminal.Data;
 using EveryStage.Terminal.Documents;
 using EveryStage.Terminal.Display;
 using EveryStage.Terminal.Playback;
+using Candidate = EveryStage.Terminal.Documents.OfficeApplicationController.PresenterCandidate;
+
+public sealed class PresenterSettingsStub<T>
+{
+    public T ShowPresenterView { get; set; } = default!;
+}
+
+public sealed record AudienceStub(string FullName, int HWND)
+{
+    public AudienceStub Presentation => this;
+    public AudienceStub View => this;
+    public int State { get; init; } = 1;
+}
+
+public sealed class ShowListStub(params AudienceStub[] list)
+{
+    public ShowListStub SlideShowWindows => this;
+    public int Count => list.Length;
+    public AudienceStub Item(int index) => list[index - 1];
+}
+
+public sealed class PresenterMenuStub(params PresenterButtonStub[] buttons)
+{
+    public bool BuiltIn => true;
+    public int Type => 2;
+    public PresenterMenuStub Controls => this;
+    public int Count => buttons.Length;
+    public PresenterButtonStub Item(int index) => buttons[index - 1];
+    public PresenterMenuStub Item(string name) => name == "幻灯片放映" ? this : throw new ArgumentException();
+}
+
+public sealed record PresenterAppStub(ShowListStub SlideShowWindows, PresenterMenuStub CommandBars);
+
+public sealed class PresenterButtonStub(string caption)
+{
+    public string Caption => caption;
+    public int Type => 1;
+    public bool BuiltIn { get; set; } = true;
+    public bool Enabled { get; set; } = true;
+    public int State { get; set; }
+    public int Executed { get; private set; }
+    public void Execute() => Executed++;
+}
 
 // No Office automation, real media, playback engine, audio device, hotkeys or output window.
 internal static class PassthroughTests
@@ -25,13 +68,152 @@ internal static class PassthroughTests
             };
             Check(PlaybackEngine.ShouldPrewarmDocuments(settings) == (master && documents), "Document preheat gate");
             Check(PlaybackEngine.ShouldPrewarmNextShow(settings) == (master && next), "Next-show preheat gate");
+            Check(!PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.Wps), "WPS visible mode must be opt-in");
+            settings.WpsPresenterCompatibility = true;
+            Check(PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.Wps) == master
+                && !PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.MicrosoftOffice),
+                "WPS visible mode affected PowerPoint or disabled passthrough");
         }
+        PresenterWindows();
+        PresenterCommands();
+        AudienceWindows();
+        ConversionWarmup();
         await SharedStartAsync();
         await StaleRequestsAsync();
         await FailedStartAsync();
         await SessionOwnershipAsync();
         await OfficeFailureTests.RunAsync();
         StopOrder();
+    }
+
+    private static void ConversionWarmup()
+    {
+        var settings = new AppSettings { PassthroughEnabled = true };
+        var file = new MediaFile { SourcePath = "test.pptx", Kind = MediaKind.Document };
+        Check(!PlaybackEngine.CanWarmConversion(file, settings), "Auto deck was opened for export before Take");
+        file.Document = new DocumentPlaybackSettings { PresentationMode = PresentationMode.Passthrough };
+        Check(!PlaybackEngine.CanWarmConversion(file, settings), "Concurrent direct/convert warm-up");
+        file.Document.PresentationMode = PresentationMode.Static;
+        Check(PlaybackEngine.CanWarmConversion(file, settings), "Static conversion warm-up disabled");
+        settings.PassthroughEnabled = false;
+        file.Document.PresentationMode = PresentationMode.Passthrough;
+        Check(PlaybackEngine.CanWarmConversion(file, settings), "Disabled passthrough needs static conversion");
+        Console.WriteLine("PASS: direct decks skip background PDF export, static decks still preconvert");
+    }
+
+    private static void AudienceWindows()
+    {
+        var first = new AudienceStub(@"C:\other\same.pptx", 20);
+        var second = new AudienceStub(@"C:\event\same.pptx", 21);
+        var found = OfficeApplicationController.FindDocumentShow(new ShowListStub(first, second),
+            @"C:\Event\same.pptx");
+        Check(OfficeApplicationController.ReadWindowHandle(found) == 21, "Selected the wrong document's window");
+        Check(OfficeApplicationController.FindDocumentShow(new ShowListStub(first), second.FullName) == null
+            && OfficeApplicationController.FindDocumentShow(new ShowListStub(second, second), second.FullName) == null,
+            "Missing or ambiguous document match accepted");
+        Check(OfficeApplicationController.ReadWindowHandle(new object()) == 0, "Missing HWND accepted");
+        Check(OfficeApplicationController.SameWpsInstall(@"C:\WPS\wpsoffice.exe", @"C:\wps\wpp.exe")
+            && !OfficeApplicationController.SameWpsInstall(@"C:\wps\wpsoffice.exe", @"D:\WPS\wpp.exe")
+            && !OfficeApplicationController.SameWpsInstall(@"C:\wps\wps.exe", @"C:\wps\another.exe"),
+            "Unexpected WPS process ownership");
+
+        var program = new Rectangle(1920, 0, 1920, 1080);
+        var local = new Rectangle(0, 0, 1920, 1080);
+        var screen = new Candidate(10, program, "", "screenClass");
+        var generic = screen with { ClassName = "QtWindow" };
+        var left = new Rectangle(-2560, 0, 2560, 1440);
+        var qt = new Candidate(42, left, "", "Qt5QWindowIcon");
+        var activation = OfficeApplicationController.ObserveShowActivation(0, 0, [qt], 0);
+        Check(OfficeApplicationController.SelectAudienceOnProgram([qt], left, [], 0, activation, true) == 0,
+            "Generic Qt audience selected by geometry alone");
+        activation = OfficeApplicationController.ObserveShowActivation(activation, 42, [qt], 300);
+        Check(OfficeApplicationController.SelectAudienceOnProgram([qt], left, [], 0, activation, true) == 42
+            && OfficeApplicationController.ObserveShowActivation(activation, 0, [qt], 500) == 42
+            && OfficeApplicationController.ObserveShowActivation(0, 42, [qt], 1600) == 0
+            && OfficeApplicationController.ObserveShowActivation(0, 42, [qt with { Title = "演讲者视图" }], 200) == 0,
+            "Delayed Qt activation was missed or an unrelated foreground window was accepted");
+        Console.WriteLine("PASS: delayed WPS Qt foreground on left 2560x1440 display");
+        IntPtr Select(bool geometry, params Candidate[] windows) =>
+            OfficeApplicationController.SelectAudienceOnProgram(windows, program, [11], 12, 10, geometry);
+        Check(OfficeApplicationController.MatchesProgram(new RectangleF(1440, 0, 1440, 810), program)
+            && !OfficeApplicationController.MatchesProgram(new RectangleF(0, 0, 1440, 810), program),
+            "Equal-sized operator and output displays confused");
+        Check(Select(true, generic) == 10 && Select(false, generic) == 0, "Unconfirmed full-screen window accepted");
+        Check(Select(false, screen, generic with { Bounds = local, Handle = 13 }) == 10,
+            "Unique audience window missed");
+        Check(Select(true, screen with { Bounds = local }, screen with { Handle = 11 },
+            screen with { Handle = 12 }, screen with { Title = "WPS 演讲者视图" },
+            screen with { ClassName = "#32770" }, generic with { Handle = 15 }) == 0,
+            "Editor, presenter, dialog, unrelated or pre-existing window accepted");
+        Check(Select(true, screen, screen with { Handle = 14 }) == 0, "Ambiguous audience displays accepted");
+        Console.WriteLine("PASS: WPS audience window lookup, same-name decks, split processes, display role and ambiguity");
+    }
+
+    private static void PresenterCommands()
+    {
+        var deck = new AudienceStub(@"C:\show\演讲.pptx", 41);
+        var start = new PresenterButtonStub("从头开始放映");
+        var toggle = new PresenterButtonStub("显示演讲者视图(&W)");
+        var menu = new PresenterMenuStub(start, toggle);
+        var app = new PresenterAppStub(new ShowListStub(deck), menu);
+        string Run(PresenterAppStub target) =>
+            OfficeApplicationController.TryShowPresenterCommand(target, deck.FullName, () => true);
+        Check(Run(app) == "executed" && toggle.Executed == 1, "Presenter command was not invoked");
+        toggle.State = -1;
+        Check(Run(app) == "disabled-or-on", "Toggled off the active presenter");
+        toggle.State = 0;
+        toggle.BuiltIn = false;
+        Check(Run(app) == "no-menu", "Executed a custom command");
+        toggle.BuiltIn = true;
+        Check(Run(app with { CommandBars = new PresenterMenuStub(toggle, toggle) }) == "ambiguous",
+            "Ambiguous presenter commands executed");
+        Check(Run(app with { SlideShowWindows = new ShowListStub(deck, deck) }) == "other-show"
+            && Run(app with { SlideShowWindows = new ShowListStub(deck with { FullName = @"C:\other\演讲.pptx" }) }) == "other-show"
+            && Run(app with { SlideShowWindows = new ShowListStub(deck with { State = 5 }) }) == "other-show",
+            "Acted on another, ambiguous or ended presentation");
+        Check(OfficeApplicationController.TryShowPresenterCommand(app, deck.FullName, () => false) == "inactive"
+            && toggle.Executed == 1 && start.Executed == 0, "Repeated a command or restarted the show");
+        Console.WriteLine("PASS: WPS presenter command targets only the active deck and never restarts it");
+    }
+
+    private static void PresenterWindows()
+    {
+        var office = new PresenterSettingsStub<int>();
+        var wps = new PresenterSettingsStub<bool>();
+        Check(OfficeApplicationController.TryEnablePresenterView(office) && office.ShowPresenterView == -1,
+            "Office tri-state presenter request");
+        Check(OfficeApplicationController.TryEnablePresenterView(wps) && wps.ShowPresenterView,
+            "WPS Boolean presenter request");
+        Check(!OfficeApplicationController.TryEnablePresenterView(new object()), "Unsupported setting reported success");
+
+        var area = new Rectangle(-1920, 0, 1920, 1040);
+        var program = new Rectangle(0, 0, 1920, 1080);
+        var audience = new Candidate(1, program, "放映", "WPS");
+        var editor = new Candidate(2, area, "活动.pptx - WPS", "WPS");
+        var reused = new Candidate(3, area, "WPS 演讲者视图", "WPS");
+        var late = new Candidate(4, area, "", "WPS");
+        Check(OfficeApplicationController.CanConsiderPresenter(reused, false, true, false, false, false)
+            && OfficeApplicationController.CanConsiderPresenter(reused, true, true, true, false, true)
+            && OfficeApplicationController.CanConsiderPresenter(reused, true, false, false, false, false),
+            "Missed a named presenter in a sibling process, minimized or hidden");
+        Check(!OfficeApplicationController.CanConsiderPresenter(reused, false, true, false, false, true)
+            && !OfficeApplicationController.CanConsiderPresenter(editor, true, false, false, false, false)
+            && !OfficeApplicationController.CanConsiderPresenter(late, false, true, false, false, false),
+            "Selected unrelated or hidden editor window");
+        IntPtr Select(params Candidate[] list) =>
+            OfficeApplicationController.SelectPresenterWindow(list, audience.Handle, program, area, [1, 2, 3]);
+        Check(Select(audience, editor) == 0, "Activated editor before presenter appeared");
+        Check(Select(audience, editor, late) == 4, "Late full-screen presenter missed");
+        Check(Select(editor, late, reused) == 3, "Reused WPS presenter missed");
+        Check(Select(reused with { Title = "Presenter View" }) == 3, "English presenter missed");
+        Check(Select(reused with { Bounds = program }) == 0 && Select(reused with { Handle = 1 }) == 0,
+            "Selected an audience window");
+        Check(Select(reused with { ClassName = "#32770" }, editor with { Handle = 5 }) == 0,
+            "Selected a dialog or a new editor");
+        Check(Select(late, late with { Handle = 5 }) == 0 && Select(reused, reused with { Handle = 5 }) == 0,
+            "Ambiguous presenters must not activate");
+        Check(OfficeApplicationController.SelectPresenterWindow([reused], 1, area, area, []) == 0,
+            "Selected presenter on shared display");
     }
 
     private static async Task SharedStartAsync()
@@ -129,6 +311,11 @@ internal static class PassthroughTests
         var take = Acquire(OfficeSuite.Wps, true, 4, 8, true);
         var captured = Acquire(OfficeSuite.Wps, false, 1, 3, false);
         var other = Acquire(OfficeSuite.MicrosoftOffice, true, 1, 3, false);
+        var visible = sessions.AcquireSlideShow(deck, OfficeSuite.Wps, 1, 3, false, false, Rectangle.Empty,
+            directToScreen: true, visiblePresenterDocument: true);
+        Check(!ReferenceEquals(visible, take) && visible.VisiblePresenterDocument && !take.VisiblePresenterDocument,
+            "WPS visible document reused a hidden session");
+        await sessions.ReleaseAsync(visible);
         Check(ReferenceEquals(sweep, take) && take.References == 2, "In-flight document was not shared");
         Check(take.InitialSlide == 4 && take.EndSlide == 8 && take.Loop, "Stale preheat range or loop");
         Check(!ReferenceEquals(take, captured) && !ReferenceEquals(take, other) && take.DirectToScreen,

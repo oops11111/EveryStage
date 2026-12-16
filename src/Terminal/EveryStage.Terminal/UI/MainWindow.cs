@@ -299,7 +299,6 @@ public sealed class MainWindow : GradientForm
         _previewDock.AttachProgram(playback);
         _previewDock.CastRequested += (window, fromStart) => TakePreviewToProgram(window, fromStart);
         _previewDock.StopProgramRequested += StopProgramOutput;
-        _previewDock.TogglePauseRequested += TogglePlayPause; // DEV-11: presenter-window Space
         _previewDock.DeviceTakeRequested += () => DeviceTakeRequested?.Invoke();
         _previewDock.DeviceRevertRequested += () => DeviceRevertRequested?.Invoke();
         _previewDock.ViewProgramRequested += ViewProgramFromDeviceCard;
@@ -308,8 +307,6 @@ public sealed class MainWindow : GradientForm
         // PDF / Word / presentation controls and Preview → Program document sync (实时同步 / 冻结 / 更新大屏).
         _documentSync = new DocumentProgramSync(_preview, () => _playback);
         _previewDock.BindDocumentSync(_documentSync);
-        // DEV-06: reload decisions ask on the sticky-notice surface, never a modal dialog.
-        _previewDock.ConfirmAsync = (message, options) => ShowDecisionToastAsync(message, options);
         // Closing a Word document or presentation with unsaved edits asks here — never a WPS/Word dialog.
         // DEV-06: a sticky notice with 保存 / 丢弃, never a modal — the close waits for the answer,
         // and dismissing without choosing aborts the close (the manager keeps the session open).

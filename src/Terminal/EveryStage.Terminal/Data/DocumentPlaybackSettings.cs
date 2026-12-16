@@ -16,16 +16,11 @@ public enum OfficeOpenMode
 /// <summary>How a presentation plays.</summary>
 public enum PresentationMode
 {
-    /// <summary>Native slide show when the file has animations, transitions or media; else static.</summary>
-    Auto,
-    /// <summary>A real PowerPoint/WPS slide show (animations, transitions, embedded media).</summary>
-    Native,
-    /// <summary>Slides converted to page images and played inside EveryStage (no animations or media).</summary>
-    Static,
-    /// <summary>The slide show runs directly on the extended display (no capture): WPS/PowerPoint
-    /// puts its own show window on the big screen and the Terminal hands the screen over.
-    /// Pinned last (value 3): the item dialog casts the combo's selected index to this enum.</summary>
-    Passthrough,
+    Auto = 0,
+    // Persisted by older releases. Keep the name and number for JSON compatibility only.
+    Native = 1,
+    Static = 2,
+    Passthrough = 3,
 }
 
 /// <summary>
@@ -58,7 +53,12 @@ public sealed class DocumentPlaybackSettings
     public double InitialScrollPercent { get; set; }
 
     // ── Presentation ──
-    public PresentationMode PresentationMode { get; set; } = PresentationMode.Auto;
+    private PresentationMode _presentationMode;
+    public PresentationMode PresentationMode
+    {
+        get => _presentationMode;
+        set => _presentationMode = value == PresentationMode.Native ? PresentationMode.Passthrough : value;
+    }
     public bool Loop { get; set; }
 
     /// <summary>Presentation: keep this deck's own page transitions even when 设置 unifies them.</summary>
@@ -71,16 +71,14 @@ public sealed class DocumentPlaybackSettings
     public static bool EffectiveKeepOriginalTransitions(MediaFile? file, AppSettings app) =>
         file?.Document?.KeepOriginalTransitions ?? app.KeepOriginalTransitionsByDefault;
 
-    /// <summary>The presentation mode an explicit <see cref="PresentationMode.Passthrough"/> item
-    /// really plays as: passthrough only when the master switch is on and a slide-show engine is
-    /// available — otherwise it falls back to the captured native show (which itself falls back
-    /// to static slides when no engine can run it). Auto is left alone here: whether it needs a
-    /// native show is decided by inspecting the file, in the playback engine. Never returns
-    /// Passthrough for a mode that did not ask for it, and Auto never resolves to Passthrough.</summary>
-    public static PresentationMode EffectivePresentationMode(PresentationMode mode, AppSettings app, bool suiteAvailable) =>
-        mode == PresentationMode.Passthrough && (!app.PassthroughEnabled || !suiteAvailable)
-            ? PresentationMode.Native
-            : mode;
+    // Resolve Auto before announcing the switch to the transition curtain. The same
+    // decision must drive the actual playback, including the master switch and suite gate.
+    public static PresentationMode EffectivePresentationMode(PresentationMode mode, AppSettings app,
+        bool suiteAvailable, bool needsShow = false) =>
+        app.PassthroughEnabled && suiteAvailable &&
+        (mode is PresentationMode.Passthrough or PresentationMode.Native || mode == PresentationMode.Auto && needsShow)
+            ? PresentationMode.Passthrough
+            : PresentationMode.Static;
 
     public DocumentPlaybackSettings Clone() => (DocumentPlaybackSettings)MemberwiseClone();
 

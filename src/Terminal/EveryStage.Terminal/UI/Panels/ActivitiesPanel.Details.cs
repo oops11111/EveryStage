@@ -316,7 +316,7 @@ public sealed partial class ActivitiesPanel
         // to the stay duration (or the settings default), and only the native show runs to
         // its own end. The note now says exactly which path uses what; it changes no value
         // and no playback behaviour.
-        _detailStayNote.Text = "每张停留（文档播放设置）控制自动翻页；未设置时，静态幻灯片按停留时长执行播完后动作（未单独设置时用设置里的默认停留时长），原生放映播到放映结束。";
+        _detailStayNote.Text = "每张停留（文档播放设置）控制自动翻页；未设置时，静态幻灯片按停留时长执行播完后动作（未单独设置时用设置里的默认停留时长），直通模式由演示软件控制翻页。";
         _detailStayNote.AutoSize = false;
         _detailStayNote.Width = 256;
         _detailStayNote.Height = 30;
@@ -402,8 +402,7 @@ public sealed partial class ActivitiesPanel
         _detailDocModeCombo.DropDownStyle = ComboBoxStyle.DropDownList;
         _detailDocModeCombo.Dock = DockStyle.Fill;
         ModernUi.StyleComboBox(_detailDocModeCombo);
-        _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Auto, "自动（有动画/转场/媒体时原生放映）"));
-        _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Native, "原生放映"));
+        _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Auto, "自动（有动画、转场或媒体时优先直通）"));
         _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Static, "静态幻灯片"));
         _detailDocModeCombo.Items.Add(new DetailItem<PresentationMode>(PresentationMode.Passthrough, "本地直通"));
         _detailDocModeCombo.SelectedIndexChanged += (_, _) => CommitDetailDocument(s => s.PresentationMode = SelectedDocMode());
@@ -445,7 +444,7 @@ public sealed partial class ActivitiesPanel
         _detailDocNote.Width = 256;
         _detailDocNote.Height = 30;
         ModernUi.SetForegroundRole(_detailDocNote, UiForegroundRole.Muted);
-        _detailDocNote.Text = "静态幻灯片不保留动画、转场和嵌入音视频；未安装 PowerPoint/WPS 时自动使用静态模式。本地直通：由 WPS/PowerPoint 直接在扩展屏上放映（需在设置里打开直通总开关），终端机不采集画面，翻页在演讲者视图里，内嵌音频淡出做不到。";
+        _detailDocNote.Text = "静态幻灯片不含动画、转场和嵌入音视频。启用「PPT 直通模式」并连接扩展屏后，本地直通由 WPS 或 PowerPoint 放映，在套件的演讲者视图翻页。直通不可用时改用静态幻灯片。黑场只遮盖直通画面，声音继续播放。";
         _detailSlideTransitionButton.Text = "统一翻页过场设置...";
         _detailSlideTransitionButton.Dock = DockStyle.Fill;
         _detailSlideTransitionButton.Height = 30;

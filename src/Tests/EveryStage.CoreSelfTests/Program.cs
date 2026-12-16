@@ -144,7 +144,7 @@ await RunAsync("DEV-16 decode observations: software-only badge needs software e
 await RunAsync("PDF viewport layout (resize keeps content position)", () => Task.FromResult(TestPdfViewport()));
 await RunAsync("Document playback settings persist and clone", () => Task.FromResult(TestDocumentSettings()));
 await RunAsync("Keep-original-transitions default applies only without saved settings", () => Task.FromResult(TestEffectiveKeepOriginalTransitions()));
-await RunAsync("Passthrough mode resolves only with the master switch and a suite", () => Task.FromResult(TestEffectivePresentationMode()));
+await RunAsync("PPT playback uses direct output or static slides, including legacy saved modes", () => Task.FromResult(TestEffectivePresentationMode()));
 await RunAsync("Passthrough settings persist with defaults off / preheat on", () => Task.FromResult(TestPassthroughSettings()));
 await RunAsync("Multichannel PCM folds to stereo without clipping (5.1 / 7.1 / quad)", () => Task.FromResult(TestPcmDownmix()));
 await RunAsync("PCM converts a mid-stream format change back to the clock format (A-25)", () => Task.FromResult(TestPcmConverter()));
@@ -1084,29 +1084,28 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
 
 (bool, string?) TestEffectivePresentationMode()
 {
-    // The combo index-cast contracts: DocumentSettingsDialog casts the presentation combo's
-    // selected index to PresentationMode, and SettingsPanel casts the suite combo's to
-    // PassthroughSuitePreference — renumbering either enum silently rebinds saved UI state.
-    // (Read through Enum.GetValues so the check itself is not folded away as constant.)
-    int[] modeValues = Enum.GetValues<PresentationMode>().Select(m => (int)m).ToArray();
-    if (modeValues is not [0, 1, 2, 3])
-        return (false, "PresentationMode values moved: the per-item combo casts by index.");
-    int[] suiteValues = Enum.GetValues<PassthroughSuitePreference>().Select(m => (int)m).ToArray();
-    if (suiteValues is not [0, 1, 2])
-        return (false, "PassthroughSuitePreference values moved: the suite combo casts by index.");
-    var on = new AppSettings { PassthroughEnabled = true };
-    var off = new AppSettings { PassthroughEnabled = false };
-    if (DocumentPlaybackSettings.EffectivePresentationMode(PresentationMode.Passthrough, on, suiteAvailable: true) != PresentationMode.Passthrough)
-        return (false, "Explicit passthrough with the switch on and a suite must stay passthrough.");
-    if (DocumentPlaybackSettings.EffectivePresentationMode(PresentationMode.Passthrough, off, suiteAvailable: true) != PresentationMode.Native)
-        return (false, "Passthrough with the master switch off must fall back to the captured native show.");
-    if (DocumentPlaybackSettings.EffectivePresentationMode(PresentationMode.Passthrough, on, suiteAvailable: false) != PresentationMode.Native)
-        return (false, "Passthrough with no suite must fall back to the captured native show.");
-    foreach (var mode in new[] { PresentationMode.Auto, PresentationMode.Native, PresentationMode.Static })
+    if (Enum.GetValues<PassthroughSuitePreference>().Select(m => (int)m).ToArray() is not [0, 1, 2])
+        return (false, "Suite selection indices changed.");
+    foreach (var (saved, expected) in new[] {
+        (0, PresentationMode.Auto), (1, PresentationMode.Passthrough),
+        (2, PresentationMode.Static), (3, PresentationMode.Passthrough) })
     {
-        if (DocumentPlaybackSettings.EffectivePresentationMode(mode, on, suiteAvailable: true) != mode
-            || DocumentPlaybackSettings.EffectivePresentationMode(mode, off, suiteAvailable: false) != mode)
-            return (false, $"Mode {mode} must never resolve to passthrough or change.");
+        var item = System.Text.Json.JsonSerializer.Deserialize<DocumentPlaybackSettings>(
+            "{\"PresentationMode\":" + saved + "}");
+        if (item?.PresentationMode != expected)
+            return (false, $"Saved mode {saved} did not load as {expected}.");
+    }
+    foreach (bool enabled in new[] { true, false })
+    foreach (bool installed in new[] { true, false })
+    foreach (bool animated in new[] { true, false })
+    foreach (var mode in Enum.GetValues<PresentationMode>())
+    {
+        var app = new AppSettings { PassthroughEnabled = enabled };
+        var actual = DocumentPlaybackSettings.EffectivePresentationMode(mode, app, installed, animated);
+        bool wantDirect = enabled && installed && mode != PresentationMode.Static
+            && (mode != PresentationMode.Auto || animated);
+        if (actual != (wantDirect ? PresentationMode.Passthrough : PresentationMode.Static))
+            return (false, $"Unexpected PPT mode {actual} for {mode}, enabled={enabled}, installed={installed}, animated={animated}.");
     }
     return (true, null);
 }

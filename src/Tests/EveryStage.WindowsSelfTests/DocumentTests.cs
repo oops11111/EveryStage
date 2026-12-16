@@ -15,10 +15,9 @@ using StageActivity = EveryStage.Terminal.Data.Activity;
 /// <summary>
 /// End-to-end document playback on the real pipeline: the PDF viewer (continuous scrolling, page cache,
 /// Preview/Program viewports and sync), and — where WPS / Microsoft Office are installed — a live Word
-/// editor captured onto Preview and Program (edit, freeze, update, close without leftover processes), a
-/// native PowerPoint slide show (animation steps, black screen, end, cleanup), static slides from the
-/// conversion cache (with cache invalidation), and the degraded paths when no office suite is available.
-/// The Program overlay is never shown; slide shows run behind the operator's windows.
+/// editor captured onto Preview and Program (edit, freeze, update, close without leftover processes),
+/// static slides, a simulated direct show exit, and the degraded paths when no suite is available.
+/// The Program overlay is never shown.
 /// </summary>
 internal static class DocumentTests
 {
@@ -386,6 +385,26 @@ internal static class DocumentTests
         Console.WriteLine("PASS: global emergency hotkey registers, falls back to the hook on conflict, releases and retries");
     }
 
+    private static void TestPresentationChoices()
+    {
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var file = new MediaFile { SourcePath = "test.pptx", Kind = MediaKind.Document,
+            Document = new DocumentPlaybackSettings { PresentationMode = PresentationMode.Native } };
+        using var dialog = new DocumentSettingsDialog(file);
+        var combo = (ComboBox)typeof(DocumentSettingsDialog).GetField("_presentationMode", flags)!.GetValue(dialog)!;
+        Require(combo.Items.Count == 3 && combo.SelectedIndex == 2 && combo.Text == "本地直通",
+            "A saved legacy show should display as direct output.");
+        var modes = new[] { PresentationMode.Auto, PresentationMode.Static, PresentationMode.Passthrough };
+        for (int i = 0; i < modes.Length; i++)
+        {
+            combo.SelectedIndex = i;
+            var result = (DocumentPlaybackSettings)typeof(DocumentSettingsDialog).GetMethod("Collect", flags)!
+                .Invoke(dialog, null)!;
+            Require(result.PresentationMode == modes[i], $"Incorrect stored mode for {combo.Text}.");
+        }
+        Console.WriteLine("PASS: PPT dialog offers only automatic, static and direct playback and reads legacy modes");
+    }
+
     public static void TestFileSettings()
     {
         string root = Directory.CreateTempSubdirectory("EveryStage-Appearance-").FullName;
@@ -393,8 +412,10 @@ internal static class DocumentTests
         try
         {
             SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            TestPresentationChoices();
             var settings = new SettingsStore(Path.Combine(root, "settings.json"));
             var saved = settings.Current.Clone();
+            saved.WpsPresenterCompatibility = true;
             saved.AudioOutputDeviceId = "mock-endpoint";
             settings.Save(saved);
             int reads = 0;
@@ -415,6 +436,11 @@ internal static class DocumentTests
             TestSettingsPanelThemeRoles(panel);
             Require(reads == 0, "Appearance must not enumerate audio endpoints");
             Descendants(panel).OfType<Button>().Single(b => b.Text == "输出与播放").PerformClick();
+            var presenter = Descendants(panel).OfType<CheckBox>().Single(c => c.AccessibleName == "WPS 演讲者兼容模式");
+            Require(presenter.Checked, "WPS presenter compatibility setting was not loaded");
+            presenter.Checked = false;
+            Require(!new SettingsStore(Path.Combine(root, "settings.json")).Current.WpsPresenterCompatibility,
+                "WPS presenter compatibility setting was not saved");
             Require(WaitFor(() => Volatile.Read(ref reads) == 1, 2000), "Opening Output did not request devices");
             Task first = panel.RefreshAudioOutputsAsync();
             Require(!first.IsCompleted && ReferenceEquals(first, panel.RefreshAudioOutputsAsync()),
@@ -2363,11 +2389,11 @@ internal static class DocumentTests
 
         if (havePptx)
         {
-            TestNativeShow(pptx, preview, program);
+            TestPresentationWithoutCapture(pptx, preview, program);
             TestStaticSlides(pptx, preview, cache);
             TestShowApplicationExit(pptx, program);
         }
-        else Console.WriteLine("SKIP: PowerPoint native show / static slides (no PowerPoint)");
+        else Console.WriteLine("SKIP: PowerPoint static slides and fallback (no PowerPoint)");
 
         // No office suite at all: PDF and cached static slides keep working; Word degrades with a message.
         OfficeInstallation.SimulateNotInstalled = true;
@@ -2446,13 +2472,11 @@ internal static class DocumentTests
         Console.WriteLine($"PASS: Word live editing ({session.SuiteName}, capture {captureMethod}{(session.ReadOnly ? ", opened read-only" : "")}): shared editor capture on Preview and Program, live edits, freeze + 更新大屏, save, no leftover process");
     }
 
-    private static void TestNativeShow(string pptx, PlaybackEngine preview, PlaybackEngine program)
+    private static void TestPresentationWithoutCapture(string pptx, PlaybackEngine preview, PlaybackEngine program)
     {
-        var baseline = OfficeProcessIds();
         var file = new MediaFile { SourcePath = pptx, Kind = MediaKind.Document };
         Require(PresentationInspector.Inspect(pptx) is { NeedsNativeShow: true, HasAnimations: true, SlideCount: 3 }, "The inspector did not see the deck's animations.");
-        // Preview browses static slides (no show window on the operator screen); Take starts the native
-        // show on Program at the previewed slide.
+        // An animated deck must stay static on both channels while passthrough is off.
         preview.RequestPlay(file);
         Require(WaitFor(() => preview.State == PlaybackChannelState.Playing && preview.PdfView != null, 90000),
             $"Preview did not show the deck as static slides: {preview.LastError?.Message ?? preview.CurrentContentNote}");
@@ -2463,46 +2487,16 @@ internal static class DocumentTests
         bool accepted = false;
         WithoutSynchronizationContext(() => accepted = program.RequestPlay(preview.CaptureSnapshot()!.Value));
         Require(accepted, "Program refused the deck.");
-        Require(WaitFor(() => program.State == PlaybackChannelState.Playing && program.OfficeSession?.Status == OfficeSessionStatus.Ready, 60000),
-            $"Native show did not start on Program: {program.LastError?.Message ?? program.CurrentContentNote}");
+        Require(WaitFor(() => program.State == PlaybackChannelState.Playing && program.PdfView != null, 60000),
+            $"Static deck did not start on Program: {program.LastError?.Message ?? program.CurrentContentNote}");
         program.StateChanged -= RecordState;
-        Require(playingThread == uiThread, "Native PowerPoint opening published playback state off the UI thread.");
-        Require(program.DocumentMode == DocumentPlaybackMode.NativeShow, "An animated deck was not played as a native show on Program.");
-        var show = (SlideShowSession)program.OfficeSession!;
-        Require(WaitFor(() => show.FrameCount > 3, 8000), "The slide show is not being captured.");
-        Console.WriteLine($"INFO: {show.SuiteName} {show.Version}, capture {show.CaptureMethod}{(show.CaptureFallbackReason is { } why ? " (WGC: " + why.Trim() + ")" : "")}");
-        Require(WaitFor(() =>
-        {
-            var frame = show.AcquireLatestFrame();
-            try { return frame != null && !CaptureFrames.IsBlank(frame.Bitmap); }
-            finally { frame?.Release(); }
-        }, 8000), "The captured slide show is blank.");
-
-        Require(WaitFor(() => program.OfficeFrameSequence >= 0, 15000), "Program shows no slide-show frame.");
-
-        void Step(Func<SlideShowSession, Task> command) { Require(Await(program.SlideCommandAsync(command, "test"), 20000), "Slide command timed out."); Pump(400); }
-        Require(WaitFor(() => show.Position.Slide == 1, 5000), "The show did not start at slide 1.");
-        Step(s => s.NextStepAsync());
-        Require(show.Position.Slide == 2 && show.Position.Click == 0 && show.Position.Clicks == 2, $"Next step from slide 1: {show.Position}.");
-        Step(s => s.NextStepAsync());
-        Require(show.Position.Slide == 2 && show.Position.Click == 1, $"下一步 did not play the first animation before leaving slide 2: {show.Position}.");
-        Step(s => s.NextStepAsync());
-        Step(s => s.NextStepAsync());
-        Require(show.Position.Slide == 3, $"After both animations 下一步 did not move to slide 3: {show.Position}.");
-        Step(s => s.GoToSlideAsync(1));
-        Require(show.Position.Slide == 1, "Jump to slide 1 failed.");
-        Step(s => s.ToggleScreenAsync(SlideShowScreen.Black));
-        Require(show.Position.Screen == SlideShowScreen.Black, "Black screen did not engage.");
-        Step(s => s.ToggleScreenAsync(SlideShowScreen.Black));
-        Require(show.Position.Screen == SlideShowScreen.Running, "Black screen did not release.");
-        Require(Await(program.EndShowAsync(), 20000) && WaitFor(() => show.Status == OfficeSessionStatus.Ended, 5000), "End show failed.");
-        Require(program.OfficeFrameSequence >= 0 && program.CurrentThumbnail != null, "Program lost its last frame when the show ended.");
-
+        Require(playingThread == uiThread, "Opening slides published playback state off the UI thread.");
+        Require(program.DocumentMode == DocumentPlaybackMode.StaticSlides && program.OfficeSession == null
+            && !program.IsPassthroughHandoff && !program.PassthroughTakePending,
+            "A captured or direct show started with passthrough off.");
         program.Stop();
         preview.Stop();
-        Require(WaitFor(() => show.Status == OfficeSessionStatus.Closed, 30000), "The slide-show session did not close.");
-        Require(WaitFor(() => !OfficeProcessIds().Except(baseline).Any(), 15000), "A PowerPoint/WPS process outlived the show.");
-        Console.WriteLine("PASS: PowerPoint: static slides in Preview, native show only on Program, 下一步 plays animations before the next slide, jump, black screen, end keeps last frame, no leftover process");
+        Console.WriteLine("PASS: animated slides remain static on both channels with passthrough off");
     }
 
     private static void TestStaticSlides(string pptx, PlaybackEngine preview, DocumentConversionCache cache)
@@ -2520,24 +2514,28 @@ internal static class DocumentTests
         Console.WriteLine("PASS: static slides from the conversion cache (single pages, next slide, limitation notice)");
     }
 
-    /// <summary>The presentation application dies mid-show (crash, killed): the show degrades to static
-    /// slides at the same slide with the reason on screen, and nothing is left running.</summary>
+    // Inject a direct session failure without starting Office or killing other processes.
     private static void TestShowApplicationExit(string pptx, PlaybackEngine program)
     {
-        var preview = program; // the native show runs only on Program
-        var baseline = OfficeProcessIds();
-        preview.RequestPlay(new MediaFile { SourcePath = pptx, Kind = MediaKind.Document });
-        Require(WaitFor(() => preview.State == PlaybackChannelState.Playing && preview.OfficeSession?.Status == OfficeSessionStatus.Ready, 60000),
-            $"Native show did not start: {preview.LastError?.Message ?? preview.CurrentContentNote}");
-        foreach (int id in OfficeProcessIds().Except(baseline))
-            try { System.Diagnostics.Process.GetProcessById(id).Kill(); } catch (Exception) { }
-        Require(WaitFor(() => preview.DocumentMode == DocumentPlaybackMode.StaticSlides && preview.PdfView != null, 60000),
-            $"A crashed show did not fall back to static slides: {preview.DocumentMode} / {preview.CurrentContentNote}");
-        Require((preview.CurrentContentNote ?? "").Contains("意外退出"), $"The fallback does not say why: {preview.CurrentContentNote}");
-        Require(preview.State == PlaybackChannelState.Playing && preview.LastError == null, "The crash surfaced as a playback failure.");
-        preview.Stop();
-        Require(WaitFor(() => !OfficeProcessIds().Except(baseline).Any(), 15000), "A PowerPoint/WPS process outlived the crashed show.");
-        Console.WriteLine("PASS: presentation application exits mid-show: falls back to static slides with the reason, no leftover process");
+        var file = new MediaFile { SourcePath = pptx, Kind = MediaKind.Document };
+        program.RequestPlay(file);
+        Require(WaitFor(() => program.PdfView != null && program.State == PlaybackChannelState.Playing, 15000),
+            "Static fallback fixture was unavailable.");
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var show = program.OfficeSessions.AcquireSlideShow(pptx, OfficeSuite.MicrosoftOffice,
+            2, null, false, false, Rectangle.Empty, directToScreen: true);
+        typeof(SlideShowSession).GetField("<Position>k__BackingField", flags)!.SetValue(show,
+            new SlideShowPosition(2, 3, 0, 0, SlideShowScreen.Running));
+        typeof(PlaybackEngine).GetField("_documentMode", flags)!.SetValue(program, DocumentPlaybackMode.PassthroughShow);
+        typeof(PlaybackEngine).GetMethod("AttachOfficeSession", flags)!.Invoke(program, [show]);
+        typeof(SlideShowSession).GetMethod("OnApplicationExited", flags)!.Invoke(show, null);
+        Require(WaitFor(() => program.DocumentMode == DocumentPlaybackMode.StaticSlides
+            && program.PdfView?.State.PageIndex == 1 && program.OfficeSession == null, 15000),
+            $"Direct show failure did not resume at slide two: {program.CurrentContentNote}");
+        Require((program.CurrentContentNote ?? "").Contains("意外退出"), "The fallback did not explain the failure.");
+        Require(program.State == PlaybackChannelState.Playing && program.LastError == null, "The fallback failed.");
+        program.Stop();
+        Console.WriteLine("PASS: simulated direct show exit resumes static slides at the current page");
     }
 
     // ── Fixtures ─────────────────────────────────────────────────────────────────────────────────

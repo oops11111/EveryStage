@@ -10,8 +10,8 @@ namespace EveryStage.Terminal.UI;
 /// <list type="bullet">
 /// <item>PDF (and Word read-only pages): 连续/单页 · 上一页 · 下一页 · 页码 · 缩放 · 实时同步 · 冻结大屏 · 更新大屏</item>
 /// <item>Word live: 打开编辑 · 保存 · 另存为 · 适应宽度 · 适应页面 · 实时同步 · 冻结大屏 · 更新大屏 · 停止投屏 (· 重新连接)</item>
-/// <item>Presentation, native show: 静态 · 上一步 · 下一步 · 上一张 · 下一张 · 页码 · 黑屏 · 白屏 · 暂停 · 结束/开始放映 · 编辑 · 重新载入 · sync</item>
-/// <item>Presentation, static slides: 原生 · 上一张 · 下一张 · 页码 · sync</item>
+/// <item>Presentation, direct: 静态幻灯片 · presenter guidance</item>
+/// <item>Presentation, static slides: 本地直通 · 上一张 · 下一张 · 页码 · sync</item>
 /// </list>
 /// Every button's enabled state comes from the current state (nothing loaded, window disconnected, Program
 /// not showing this document…), refreshed with the dock. Buttons that do not fit move into a "⋯" menu.
@@ -20,17 +20,6 @@ namespace EveryStage.Terminal.UI;
 internal sealed class DocumentControlBar : Panel
 {
     private sealed record Item(Control Control, string Text, Func<bool> Enabled, Func<bool>? Checked, Action? Run);
-
-    /// <summary>Reload decisions (DEV-06): the notice text and the action labels; returns the chosen
-    /// action's index, or null when dismissed without choosing (cancel). Unset falls back to the
-    /// previous modal dialogs (standalone/test use).</summary>
-    public Func<string, string[], Task<int?>>? ConfirmAsync { get; set; }
-
-    /// <summary>DEV-21: the no-frame prompt after 结束放映 (no captured frame to freeze) goes
-    /// through the host's non-modal toast. Unset in standalone/test use: the prompt is dropped.</summary>
-    public Action<string>? NotifyToast { get; set; }
-
-    private bool _reloadDecisionPending;
 
     /// <summary>DEV-20: downgrade notices the operator has accepted (file id + downgrade count),
     /// so an accepted notice never comes back for the same downgrade — while a fresh downgrade
@@ -95,7 +84,6 @@ internal sealed class DocumentControlBar : Panel
     private PlaybackEngine? Target => _sync.Target;
     private PdfDocumentView? View => Target?.PdfView;
     private DocumentStatus? Status => Target?.Document;
-    private SlideShowSession? SlideShow => Target?.OfficeSession as SlideShowSession;
     private bool SessionReady => Target?.OfficeSession?.Status == OfficeSessionStatus.Ready;
     private bool ProgramLive => _sync.Program?.State is PlaybackChannelState.Playing or PlaybackChannelState.Paused;
 
@@ -135,30 +123,6 @@ internal sealed class DocumentControlBar : Panel
             string count = status.PageCount > 0 ? $"/ {status.PageCount}" : "";
             if (_pageCount!.Text != count) _pageCount.Text = count;
         }
-        UpdateEndShowText();
-    }
-
-    private void UpdateEndShowText()
-    {
-        bool ended = SlideShow?.Status == OfficeSessionStatus.Ended;
-        foreach (var item in _items)
-        {
-            if (item.Control is RoundedActionButton { Tag: "endshow" } button)
-            {
-                // DEV-21: the caption says what the button does and does not do — it only ends
-                // the show and freezes the last frame; it never runs the item's 播完后, and it
-                // is not the F12 full stop.
-                string text = ended ? "开始放映" : "结束放映";
-                if (button.Text != text) { button.Text = text; PerformLayout(); }
-                string tip = ended ? "重新开始放映" : "只结束放映，不执行播完后（大屏保持最后画面）";
-                _toolTip.SetToolTip(button, tip);
-            }
-            else if (item.Control is Label { Tag: "endshow-note" } note)
-            {
-                string text = ended ? "已结束放映，点“开始放映”重新开始" : "只结束放映，不执行播完后";
-                if (note.Text != text) { note.Text = text; PerformLayout(); }
-            }
-        }
     }
 
     /// <summary>DEV-20: whether the current downgrade's notice was accepted (file id + the
@@ -177,20 +141,6 @@ internal sealed class DocumentControlBar : Panel
         var target = Target;
         if (target?.CurrentFile != null) _acknowledgedDowngrades.Add((target.CurrentFile.Id, target.DocumentDowngradeCount));
         Changed?.Invoke(); // re-runs RefreshState: the layout key drops "|downgraded".
-    }
-
-    /// <summary>DEV-21: ends the show, freezing the last captured frame. When no frame was ever
-    /// captured there is nothing to freeze: an honest non-modal prompt says so instead of
-    /// leaving a black screen unexplained. The frame check reads the state at press time —
-    /// a frame landing during the end command does not retroactively change the answer.</summary>
-    private async Task<bool> EndShowWithFrameCheckAsync()
-    {
-        var target = Target;
-        if (target == null) return false;
-        bool hadFrame = target.OfficeFrameSequence >= 0;
-        bool ok = await target.EndShowAsync();
-        if (ok && !hadFrame) NotifyToast?.Invoke("没有可保留的画面：放映尚未输出过画面，大屏将保持黑屏。");
-        return ok;
     }
 
     private void Rebuild(DocumentStatus? status)
@@ -215,25 +165,15 @@ internal sealed class DocumentControlBar : Panel
                     AddButton("缩放 ▾", "适合宽度 / 适合页面 / 实际大小 / 自定义比例", null, () => View != null, zoomMenu: true);
                     break;
                 case DocumentPlaybackMode.StaticSlides:
-                    // DEV-20: the downgrade notice comes first (it is the reason this row is
-                    // static at all): a plain warning label — no success color, no ✓ — stating
-                    // the failure and what the static picture lacks, plus 重试原生 (the
-                    // existing mode switch) and 接受静态 (dismisses this downgrade's notice).
-                    // It never claims the item went up natively, and it never re-pushes the
-                    // picture after an e-stop: it only appears while this engine holds the
-                    // downgraded document.
                     if (Target?.DocumentDowngraded == true && !IsDowngradeAcked())
                     {
-                        AddNoteLabel("原生放映失败，已改为静态幻灯片（不含动画、转场和嵌入媒体）", UiForegroundRole.Warning);
-                        AddButton("重试原生", "再次尝试原生放映（保留动画、转场和嵌入媒体）",
-                            () => Target?.SwitchPresentationMode(PresentationMode.Native),
-                            () => Target != null && OfficeInstallation.HasPresentation);
-                        AddButton("接受静态", "确认以静态幻灯片播出，不再提示此次降级",
-                            AcknowledgeDowngrade, () => true);
+                        AddNoteLabel("直通失败，已改为静态幻灯片（不含动画、转场和嵌入媒体）", UiForegroundRole.Warning);
+                        AddButton("接受静态", "确认以静态幻灯片播出，不再提示此次降级", AcknowledgeDowngrade, () => true);
                     }
-                    AddButton("大屏原生放映", "投到大屏时用原生放映（保留动画、转场和嵌入媒体）；放映窗口只在扩展屏上，预览仍为静态幻灯片",
-                        () => Target?.SwitchPresentationMode(PresentationMode.Native),
-                        () => Target != null && OfficeInstallation.HasPresentation);
+                    AddButton(Target?.DocumentDowngraded == true ? "重试直通" : "本地直通",
+                        "使用 WPS 或 PowerPoint 在扩展屏上直接放映",
+                        () => Target?.SwitchPresentationMode(PresentationMode.Passthrough),
+                        () => Target?.CanStartDirectShow == true);
                     AddButton(" 上一张", "上一张", () => View?.PreviousPage(), () => View != null);
                     AddButton("下一张 ", "下一张", () => View?.NextPage(), () => View != null);
                     AddPageBox();
@@ -247,43 +187,13 @@ internal sealed class DocumentControlBar : Panel
                     AddButton("重新连接", "文档窗口断开后重新连接", () => RunAsync(Target!.ReconnectDocumentAsync()),
                         () => Target?.OfficeSession?.Status == OfficeSessionStatus.Disconnected);
                     break;
-                case DocumentPlaybackMode.NativeShow:
-                    AddButton("静态幻灯片", "切换为静态幻灯片（不含动画、转场和嵌入媒体）", () => Target?.SwitchPresentationMode(PresentationMode.Static), () => Target != null);
-                    AddButton(" 上一步", "上一个动画 / 上一张", () => Slide(s => s.PreviousStepAsync(), "上一步", SlideMove.PreviousStep), () => SessionReady);
-                    AddButton("下一步 ", "下一个动画；当前页动画播完后进入下一张", () => Slide(s => s.NextStepAsync(), "下一步", SlideMove.NextStep), () => SessionReady);
-                    AddButton("上一张", "上一张幻灯片", () => Slide(s => s.PreviousSlideAsync(), "上一张", SlideMove.PreviousSlide), () => SessionReady);
-                    AddButton("下一张", "下一张幻灯片（跳过剩余动画）", () => Slide(s => s.NextSlideAsync(), "下一张", SlideMove.NextSlide), () => SessionReady);
-                    AddPageBox();
-                    AddToggle("黑屏", "黑屏 / 恢复", () => SlideShow?.Position.Screen == SlideShowScreen.Black,
-                        () => Slide(s => s.ToggleScreenAsync(SlideShowScreen.Black), "黑屏", SlideMove.Screen), () => SessionReady);
-                    AddToggle("白屏", "白屏 / 恢复", () => SlideShow?.Position.Screen == SlideShowScreen.White,
-                        () => Slide(s => s.ToggleScreenAsync(SlideShowScreen.White), "白屏", SlideMove.Screen), () => SessionReady);
-                    AddToggle("暂停", "暂停自动放映 / 继续", () => SlideShow?.Position.Screen == SlideShowScreen.Paused,
-                        () => Slide(s => s.ToggleScreenAsync(SlideShowScreen.Paused), "暂停"), () => SessionReady);
-                    var end = AddButton("结束放映", "只结束放映，不执行播完后（大屏保持最后画面）/ 重新开始放映", () =>
-                    {
-                        if (SlideShow?.Status == OfficeSessionStatus.Ended) RunAsync(Target!.RestartShowAsync());
-                        else RunAsync(EndShowWithFrameCheckAsync());
-                    }, () => Target?.OfficeSession?.Status is OfficeSessionStatus.Ready or OfficeSessionStatus.Ended);
-                    end.Tag = "endshow";
-                    // DEV-21: the caption next to the button states the boundary in words — it
-                    // only ends the show, it does not run 播完后. (Static-downgraded items have
-                    // no end-show button: their completion follows the static path's 播完后.)
-                    var endNote = AddNoteLabel("只结束放映，不执行播完后", UiForegroundRole.Muted);
-                    endNote.Tag = "endshow-note";
-                    AddButton("编辑", "结束放映并在编辑器中修改（大屏保持最后画面）", EditPresentation, () => SessionReady);
-                    AddButton("重新载入放映", "保存修改后重新开始放映，回到原幻灯片", ReloadPresentation,
-                        () => Target?.OfficeSession?.Status is OfficeSessionStatus.Editing or OfficeSessionStatus.Disconnected);
-                    break;
                 case DocumentPlaybackMode.PassthroughShow:
                     // No remote-control buttons at all: the show is paged only in the presenter
                     // view, and the Terminal must not step, black, pause or end it from here.
-                    // Only the mode switches (back to a captured or static picture) and the note
+                    // Only the switch back to static slides and the note
                     // saying where paging lives and what audio fade cannot do.
                     AddNoteLabel("直通模式：放映由 WPS/PowerPoint 直接上扩展屏，翻页在演讲者视图里；内嵌音频淡出做不到（黑场只盖画面，声音照常）", UiForegroundRole.Muted);
                     AddButton("静态幻灯片", "切换为静态幻灯片（不含动画、转场和嵌入媒体）", () => Target?.SwitchPresentationMode(PresentationMode.Static), () => Target != null);
-                    AddButton("原生放映", "切换为原生放映（画面经终端机采集，含动画、转场和嵌入媒体）", () => Target?.SwitchPresentationMode(PresentationMode.Native),
-                        () => Target != null && OfficeInstallation.HasPresentation);
                     break;
             }
             AddToggle("实时同步", "大屏实时跟随预览 / 编辑（关闭后需点“更新大屏”）", () => _sync.LiveSync,
@@ -378,11 +288,7 @@ internal sealed class DocumentControlBar : Panel
     private void GoTo(int page)
     {
         if (View is { } view) view.GoToPage(page);
-        else if (SlideShow != null) Slide(s => s.GoToSlideAsync(page), "跳转", SlideMove.Jump);
     }
-
-    private void Slide(Func<SlideShowSession, Task> command, string what, SlideMove move = SlideMove.None) =>
-        RunAsync(Target!.SlideCommandAsync(command, what, move));
 
     private void Act(Action action)
     {
@@ -412,66 +318,6 @@ internal sealed class DocumentControlBar : Panel
         if (dialog.ShowDialog(FindForm()) == DialogResult.OK && ReferenceEquals(Target, target)
             && ReferenceEquals(target.OfficeSession, writer) && ReferenceEquals(target.CurrentFile, status.File))
             RunAsync(target.SaveDocumentAsAsync(dialog.FileName));
-    }
-
-    private void EditPresentation()
-    {
-        if (MessageBox.Show(FindForm(),
-                "将结束放映并打开演示文稿编辑窗口。\n大屏保持当前最后画面，修改保存后点“重新载入放映”回到原幻灯片。",
-                "编辑演示文稿", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK)
-            RunAsync(Target!.EditPresentationAsync());
-    }
-
-    private async void ReloadPresentation()
-    {
-        // DEV-06: one pending reload decision at a time — a second click while the notice is up
-        // is ignored instead of stacking a second decision.
-        if (SlideShow is not { } show || _reloadDecisionPending) return;
-        _reloadDecisionPending = true;
-        try
-        {
-            bool? dirtyState = await show.ReadDirtyAsync();
-            if (!ReferenceEquals(show, SlideShow)) return;
-            if (dirtyState == null)
-            {
-                await AskReloadChoiceAsync("无法读取保存状态，请在编辑器中保存后重试。",
-                    ["知道了"], MessageBoxButtons.OK);
-                return;
-            }
-            bool dirty = dirtyState.Value;
-            bool save = false;
-            if (dirty)
-            {
-                int? choice = await AskReloadChoiceAsync(
-                    "演示文稿有未保存的修改，重新载入前是否保存？\n（重新载入后大屏将显示放映画面）",
-                    ["保存", "丢弃"], MessageBoxButtons.YesNoCancel);
-                if (choice == null) return; // dismissed: lose nothing, switch nothing
-                save = choice == 0;
-            }
-            else if (_sync.ProgramShowsSameDocument)
-            {
-                int? choice = await AskReloadChoiceAsync("重新载入后大屏将显示放映画面，是否继续？",
-                    ["继续", "取消"], MessageBoxButtons.OKCancel);
-                if (choice != 0) return;
-            }
-            if (ReferenceEquals(show, SlideShow))
-                RunAsync(Target!.ReloadPresentationAsync(save, discard: dirty && !save));
-        }
-        finally { _reloadDecisionPending = false; }
-    }
-
-    /// <summary>Asks the reload decision on the non-modal notice surface when wired (DEV-06);
-    /// otherwise the previous modal dialogs. Maps the dialog answer onto the option index.</summary>
-    private async Task<int?> AskReloadChoiceAsync(string message, string[] options, MessageBoxButtons fallbackButtons)
-    {
-        if (ConfirmAsync != null) return await ConfirmAsync(message, options).ConfigureAwait(true);
-        var answer = MessageBox.Show(FindForm(), message, "重新载入放映", fallbackButtons, MessageBoxIcon.Question);
-        return answer switch
-        {
-            DialogResult.Yes or DialogResult.OK => 0,
-            DialogResult.No => 1,
-            _ => null,
-        };
     }
 
     // ── Layout with overflow ─────────────────────────────────────────────────────────────────────

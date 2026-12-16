@@ -154,7 +154,7 @@ public static class OfficeInstallation
 /// Only an application identified at startup and confirmed empty may be asked to quit.
 /// A hung or shared Office instance can contain unrelated edits and must not be killed.
 /// </summary>
-internal sealed class OfficeApplicationController
+internal sealed partial class OfficeApplicationController
 {
     private readonly OfficeSuite _suite;
     private readonly OfficeAppKind _kind;
@@ -417,15 +417,21 @@ internal sealed class OfficeApplicationController
 
     // ── Presentation ─────────────────────────────────────────────────────────────────────────────
 
-    public void OpenPresentation(string path, bool withWindow)
+    public void OpenPresentation(string path, bool withWindow, bool readOnly = false)
     {
         _path = path;
         try
         {
             if (_startedProcess != null) try { _app!.DisplayAlerts = 1; } catch (Exception) { } // ppAlertsNone
             // Arguments: FileName, ReadOnly, Untitled, WithWindow (msoTrue = -1, msoFalse = 0).
-            _document = _app!.Presentations.Open(path, 0, 0, withWindow ? -1 : 0);
+            _document = _app!.Presentations.Open(path, readOnly ? -1 : 0, 0, withWindow ? -1 : 0);
             _openedWithWindow = withWindow;
+            if (withWindow && readOnly && Suite == OfficeSuite.Wps)
+            {
+                // Activate this document only. WPS can ignore the presenter flag
+                // when the automation document has no view or a different tab is active.
+                try { _document!.Windows.Item(1).Activate(); } catch (Exception) { }
+            }
         }
         catch (Exception ex)
         {
@@ -479,69 +485,48 @@ internal sealed class OfficeApplicationController
     public void ExportSlide(int slide, string path, int width, int height) =>
         _document!.Slides(slide).Export(path, "PNG", width, height);
 
-    /// <summary>Starts a full-screen slide show at <paramref name="startSlide"/> and moves its window to
-    /// <paramref name="bounds"/>, below other windows (it is captured, never shown directly), unless
-    /// <paramref name="directToScreen"/> — the passthrough show: the presenter view is turned on and
-    /// the show window is put topmost on the extended display, in front of everything there, so the
-    /// audience sees the application itself. The presenter-view window the suite created for the
-    /// show is then brought to the front on the operator's screen, so it is actually displayed
-    /// instead of sitting behind the Terminal: paging is driven from it. Returns the show window.</summary>
-    public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool directToScreen = false, bool onProgramDisplay = true)
+    /// <summary>Run once, then resolve the audience window for this presentation.
+    /// The operator UI locates the presenter after Program is bound.</summary>
+    public IntPtr StartSlideShow(int startSlide, int? endSlide, bool loop, Rectangle bounds, bool onProgramDisplay)
     {
-        var before = ProcessWindows();
         _presenterWindow = IntPtr.Zero;
-        _directShow = directToScreen;
+        _presenterProcesses = [];
+        _showProcess = 0;
+        _windowsBeforeShow = ProcessWindows();
+        _editorWindow = ReadWindowHandle((object?)_app);
         var operatorWindow = NativeMethods.GetForegroundWindow();
         try
         {
             dynamic settings = _document!.SlideShowSettings;
             settings.ShowType = 1; // ppShowTypeSpeaker: full screen (the windowed "browse" show does not render reliably)
-            try { settings.ShowPresenterView = directToScreen ? -1 : 0; } catch (Exception) { }
             int count = Math.Max(1, SlideCount);
             int first = Math.Clamp(startSlide, 1, count);
             try { settings.RangeType = 2; settings.StartingSlide = first; settings.EndingSlide = Math.Clamp(endSlide ?? count, first, count); } catch (Exception) { } // ppShowSlideRange
             try { settings.LoopUntilStopped = loop ? -1 : 0; } catch (Exception) { }
+            // Apply this last to the same settings instance used by Run.
+            PresenterRequested = TryEnablePresenterView((object)settings);
             _showWindow = settings.Run();
         }
         catch (Exception ex)
         {
             throw Fail(OfficeStage.StartSlideShow, $"无法启动放映：{ex.Message}", ex);
         }
-        IntPtr show = IntPtr.Zero;
-        var deadline = Stopwatch.StartNew();
-        while (show == IntPtr.Zero && deadline.ElapsedMilliseconds < (directToScreen ? 2000 : 8000))
-        {
-            show = ReportedShowWindow();
-            if (show == IntPtr.Zero && !directToScreen)
-            {
-                // A captured show has presenter view disabled. Only consider a
-                // unique, stable new full-screen window of the same application.
-                var candidate = FindCaptureWindow(before);
-                if (candidate != IntPtr.Zero)
-                {
-                    Thread.Sleep(300);
-                    if (FindCaptureWindow(before) == candidate) show = candidate;
-                }
-            }
-            if (show == IntPtr.Zero) Thread.Sleep(100);
-        }
+        var show = WaitForAudienceWindow(bounds);
         if (show == IntPtr.Zero)
         {
             ExitShow();
             if (operatorWindow != IntPtr.Zero) NativeMethods.SetForegroundWindow(operatorWindow);
-            throw Fail(OfficeStage.GetWindow, "无法确认观众放映窗口，已停止本次放映。");
+            throw Fail(OfficeStage.GetWindow, $"无法确认观众放映窗口（{WindowResolution}），已停止本次放映。");
         }
-        if (directToScreen && onProgramDisplay) PlaceShowWindowDirect(show, bounds);
+        if (onProgramDisplay) PlaceShowWindowDirect(show, bounds);
         else PlaceShowWindow(show, bounds);
         // The show grabbed the foreground: hand it back to the operator (EveryStage).
         if (operatorWindow != IntPtr.Zero) NativeMethods.SetForegroundWindow(operatorWindow);
         NativeMethods.GetWindowThreadProcessId(show, out _showProcess);
-        _presenterWindow = directToScreen ? WaitForPresenterView(before, show) : IntPtr.Zero;
-        if (directToScreen && onProgramDisplay) ActivatePresenterView(bounds);
         return show;
     }
 
-    private bool _directShow;
+    internal bool PresenterRequested { get; private set; }
     private IntPtr _presenterWindow;
     private uint _showProcess;
 
@@ -552,46 +537,90 @@ internal sealed class OfficeApplicationController
         return pid != 0 && pid == _showProcess;
     }
 
-    // Do not bring the operator window forward until Program owns the show.
-    internal void ActivatePresenterView(Rectangle programBounds)
-    {
-        var presenter = _presenterWindow;
-        if (presenter == IntPtr.Zero || !NativeMethods.IsWindow(presenter)) return;
-        NativeMethods.GetWindowThreadProcessId(presenter, out uint pid);
-        if (pid == _showProcess && !NativeMethods.WindowRect(presenter).IntersectsWith(programBounds))
-            NativeMethods.BringToFront(presenter);
-    }
+    private HashSet<IntPtr> _windowsBeforeShow = new();
 
-    private IntPtr WaitForPresenterView(HashSet<IntPtr> before, IntPtr show)
+    // Only call from the automation STA. Some WPS versions accept a Boolean while
+    // others expose the Office MsoTriState. Do not restart a live deck to retry.
+    internal string RequestPresenterView(Func<bool> current, bool tryMenu)
     {
-        var deadline = Stopwatch.StartNew();
-        while (deadline.ElapsedMilliseconds < 1000)
+        if (_document == null || _showWindow == null || !current()) return "inactive";
+        RefreshPresenterProcesses();
+        if (!current()) return "inactive";
+        // WPS may return a different settings object for an already running show.
+        object? settings = null;
+        try { settings = _showWindow!.Presentation.SlideShowSettings; } catch (Exception) { }
+        bool accepted = false;
+        try
         {
-            var presenter = FindPresenterViewWindow(before, show);
-            if (presenter != IntPtr.Zero) return presenter;
-            Thread.Sleep(100);
+            settings ??= _document!.SlideShowSettings;
+            accepted = TryEnablePresenterView(settings);
         }
-        return IntPtr.Zero;
+        catch (Exception) { } // The live popup can still work without the settings interface.
+        string command = "not-requested";
+        if (tryMenu && Suite == OfficeSuite.Wps && current())
+            command = TryShowPresenterCommand((object?)_app, _path, current);
+        return $"accepted={accepted} liveCommand={command}";
     }
 
-    private IntPtr FindPresenterViewWindow(HashSet<IntPtr> before, IntPtr show)
-    {
-        return UniqueWindow(NativeMethods.TopLevelWindowsOf((int)_showProcess)
-            .Where(hwnd => hwnd != show && !before.Contains(hwnd) && !NativeMethods.WindowRect(hwnd).IsEmpty));
-    }
-
-    /// <summary>The show window the application reports (PowerPoint's SlideShowWindow.HWND).</summary>
-    private IntPtr ReportedShowWindow()
+    internal static bool TryEnablePresenterView(object slideShowSettings)
     {
         try
         {
-            var hwnd = new IntPtr(Convert.ToInt64((object)_showWindow!.HWND));
-            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid != 0 && (_applicationProcess == 0 || pid == _applicationProcess)
-                && NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd)) return hwnd;
+            dynamic settings = slideShowSettings;
+            try { settings.ShowPresenterView = -1; } catch (Exception) { }
+            if (TryInt(() => settings.ShowPresenterView) is -1 or 1) return true;
+            settings.ShowPresenterView = true;
+            return TryInt(() => settings.ShowPresenterView) is -1 or 1;
         }
-        catch (Exception) { }
-        return IntPtr.Zero;
+        catch (Exception) { return false; }
+    }
+
+    internal readonly record struct PresenterCandidate(IntPtr Handle, Rectangle Bounds, string Title, string ClassName);
+
+    internal static IntPtr SelectPresenterWindow(IEnumerable<PresenterCandidate> windows, IntPtr audience,
+        Rectangle program, Rectangle operatorArea, HashSet<IntPtr> before)
+    {
+        if (program.IsEmpty || operatorArea.IsEmpty || operatorArea.IntersectsWith(program)) return IntPtr.Zero;
+        var possible = windows.Where(w => w.Handle != audience && w.Handle != IntPtr.Zero
+            && !w.Bounds.IntersectsWith(program) && w.ClassName != "#32770" && operatorArea.Contains(new Point(w.Bounds.Left + w.Bounds.Width / 2,
+                w.Bounds.Top + w.Bounds.Height / 2))
+            && w.Bounds.Width >= 320 && w.Bounds.Height >= 200).ToArray();
+        // WPS may reuse an existing presenter window. Identify it before considering
+        // untitled full-screen windows and ignore palettes and auxiliary dialogs.
+        var named = possible.Where(IsPresenter).ToArray();
+        if (named.Length != 0) return UniqueWindow(named.Select(w => w.Handle));
+        return UniqueWindow(possible.Where(w => !before.Contains(w.Handle) && string.IsNullOrWhiteSpace(w.Title)
+            && w.Bounds.Contains(operatorArea) && !w.ClassName.Equals("screenClass", StringComparison.OrdinalIgnoreCase))
+            .Select(w => w.Handle));
+    }
+
+    // This runs from the operator's UI after the direct show is bound, never from
+    // preheating. A late-created window can be discovered again without blocking Take.
+    internal bool ActivatePresenterView(IntPtr audience, Rectangle program, Rectangle operatorArea)
+    {
+        if (operatorArea.IsEmpty || program.IsEmpty || operatorArea.IntersectsWith(program)
+            || !IsOwnShowWindow(audience))
+        {
+            PresenterStatus = PresenterResult.UnsafeDisplay;
+            PresenterDiagnostics = $"operator={operatorArea} program={program}";
+            return false;
+        }
+        var windows = PresenterWindows(audience, operatorArea).ToArray();
+        var presenter = SelectPresenterWindow(windows, audience, program, operatorArea, _windowsBeforeShow);
+        if (presenter == IntPtr.Zero || !IsPresenterProcess(presenter))
+        {
+            PresenterStatus = windows.Any(IsPresenter) ? PresenterResult.Ambiguous : PresenterResult.NotFound;
+            PresenterDiagnostics = $"operator={operatorArea} program={program} windows={windows.Length} "
+                + string.Join(", ", windows.Take(8).Select(w => $"{w.ClassName}{w.Bounds} named={IsPresenter(w)}"));
+            return false;
+        }
+        _presenterWindow = presenter;
+        if (NativeMethods.GetForegroundWindow() != presenter) NativeMethods.BringToFront(presenter);
+        bool active = NativeMethods.IsWindowVisible(presenter) && !NativeMethods.IsIconic(presenter)
+            && NativeMethods.GetForegroundWindow() == presenter;
+        PresenterStatus = active ? PresenterResult.Active : PresenterResult.FocusDenied;
+        PresenterDiagnostics = $"class={NativeMethods.ClassName(presenter)} bounds={NativeMethods.GetVisibleFrame(presenter)}";
+        return active;
     }
 
     internal static IntPtr UniqueWindow(IEnumerable<IntPtr> candidates)
@@ -602,22 +631,7 @@ internal sealed class OfficeApplicationController
         return windows.MoveNext() ? IntPtr.Zero : first;
     }
 
-    private IntPtr FindCaptureWindow(HashSet<IntPtr> before)
-    {
-        if (_directShow || _applicationProcess == 0) return IntPtr.Zero;
-        return UniqueWindow(NativeMethods.TopLevelWindowsOf((int)_applicationProcess)
-            .Where(hwnd => !before.Contains(hwnd)
-                && Screen.AllScreens.Any(screen => screen.Bounds == NativeMethods.WindowRect(hwnd))));
-    }
-
-    public IntPtr RefindShowWindow(Rectangle bounds)
-    {
-        if (!ShowRunning) return IntPtr.Zero;
-        var show = ReportedShowWindow();
-        if (show != IntPtr.Zero || _directShow || _showProcess == 0) return show;
-        return UniqueWindow(NativeMethods.TopLevelWindowsOf((int)_showProcess)
-            .Where(hwnd => NativeMethods.WindowRect(hwnd) == bounds));
-    }
+    public IntPtr RefindShowWindow() => ReadShowRunning() == true ? ReportedShowWindow() : IntPtr.Zero;
 
     public static void PlaceShowWindow(IntPtr show, Rectangle bounds)
     {
@@ -640,7 +654,11 @@ internal sealed class OfficeApplicationController
     {
         var set = new HashSet<IntPtr>();
         foreach (var process in SuiteProcesses())
-            foreach (var hwnd in NativeMethods.TopLevelWindowsOf(process.Id)) set.Add(hwnd);
+            using (process) set.UnionWith(NativeMethods.TopLevelWindowsOf(process.Id));
+        if (_suite == OfficeSuite.Wps && _kind == OfficeAppKind.Presentation)
+            foreach (var process in Process.GetProcessesByName("wps"))
+                using (process) set.UnionWith(NativeMethods.TopLevelWindowsOf(process.Id));
+        if (_applicationProcess != 0) set.UnionWith(NativeMethods.TopLevelWindowsOf((int)_applicationProcess));
         return set;
     }
 
@@ -650,6 +668,10 @@ internal sealed class OfficeApplicationController
     {
         if (_showWindow == null) return false;
         try { _ = _showWindow.View.State; return true; }
+        // RPC_E_CALL_REJECTED / RPC_E_SERVERCALL_RETRYLATER: during startup the
+        // window collection can still be empty. Neither signal proves that Run ended.
+        catch (COMException ex) when (ex.HResult is unchecked((int)0x80010001)
+            or unchecked((int)0x8001010A)) { return null; }
         catch (COMException ex) when (ex.HResult is unchecked((int)0x800706BA)
             or unchecked((int)0x80010108) or unchecked((int)0x800401FD)) { return false; }
         catch (Exception)
@@ -660,8 +682,6 @@ internal sealed class OfficeApplicationController
             return TryInt(() => _app!.SlideShowWindows.Count, -1) == 0 ? false : null;
         }
     }
-
-    public bool ShowRunning => ReadShowRunning() == true;
 
     public (int Slide, int Click, int Clicks, int State) ShowPosition()
     {

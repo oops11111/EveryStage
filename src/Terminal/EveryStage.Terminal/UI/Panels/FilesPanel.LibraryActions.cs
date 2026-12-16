@@ -184,13 +184,13 @@ public sealed partial class FilesPanel
             }
         }
         // 性能审查 P-17: an Office document's first play pays a cold-start conversion on the spot
-        // (static slides / read-only pages always need it, and so does every presentation's
-        // Preview) — kick that conversion off in the background now, at import time, so the wait
+        // (static slides / read-only pages need it, direct presentations do not).
+        // Kick that conversion off in the background now, at import time, so the wait
         // leaves the show moment. The conversion cache serialises through its own gate, so
         // several documents simply queue; failures are logged there and retried on demand at
         // play time, so nothing is surfaced in the UI here.
         foreach (var file in importedFiles)
-            if (IsUnconvertedOfficeDocument(file))
+            if (_playback?.CanWarmConversion(file) != false && IsUnconvertedOfficeDocument(file))
                 _ = PrewarmConversionAsync(file.SourcePath);
         if (audio.Count < all.Count) Refresh_();
 

@@ -63,12 +63,6 @@ public sealed class HotkeyListDialog : Form
             ("活动页打开选中行的菜单", "Apps / Shift + F10"),
             ("活动页删除选中文件（仅文件）", "Delete"),
             ("活动页重命名环节", "F2"),
-            ("演讲者视图翻页", "← →"),
-            ("演讲者视图下一步", "空格"),
-            ("演讲者视图暂停 / 继续计时", "P"),
-            ("演讲者视图计时归零", "R"),
-            ("演讲者视图最大化 / 还原", "F11"),
-            ("演讲者视图备注字号", "Ctrl + / −"),
         })
         {
             var nameLabel = new Label { Text = name, AutoSize = true, Margin = new Padding(0, 3, 8, 3) };

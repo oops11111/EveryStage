@@ -12,7 +12,7 @@ public readonly record struct PresentationFeatures(int SlideCount, bool HasAnima
 
     public string Describe()
     {
-        if (!Inspected) return "无法预先分析（旧版 .ppt 格式），按原生放映处理";
+        if (!Inspected) return "无法预先分析（旧版 .ppt 格式），自动模式优先尝试直通";
         var parts = new List<string>();
         if (HasAnimations) parts.Add("动画");
         if (HasTransitions) parts.Add("转场");

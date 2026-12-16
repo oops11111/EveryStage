@@ -81,9 +81,11 @@ public static class OfficeFailureTests
             CurrentShowPosition = slide;
         }
         public bool Busy = true;
+        public int BusyReads;
         public int Exits;
         public void Exit() => Exits++;
-        public int State => Busy ? throw new COMException("busy", unchecked((int)0x8001010A)) : 1;
+        public int State => Busy || BusyReads > 0 && Interlocked.Decrement(ref BusyReads) >= 0
+            ? throw new COMException("busy", unchecked((int)0x8001010A)) : 1;
     }
 
     private static OfficeSessionManager Manager() =>
@@ -219,9 +221,14 @@ public static class OfficeFailureTests
         await Tick();
         Check(show.Status == OfficeSessionStatus.Ready, "Transient Office rejection ended the show");
         window.Busy = false;
+        window.BusyReads = 2;
+        Check(await show.VerifyAliveForAdoptAsync() && window.BusyReads == 0 && show.Position.Slide == 4,
+            "Busy Office during Take incorrectly triggered fallback instead of retrying");
+        Console.WriteLine("PASS: Take recovers from two temporary COM rejections without restarting the show");
         await Tick();
         Check(show.Position.Slide == 4 && show.Status == OfficeSessionStatus.Ready, "Poll did not recover");
         Set(Controller(show), "_showWindow", null);
+        Check(!await show.VerifyAliveForAdoptAsync(), "A missing show passed the Take check");
         await Tick();
         Check(show.Status == OfficeSessionStatus.Ended, "A confirmed end was ignored");
         await shows.ReleaseAsync(show);

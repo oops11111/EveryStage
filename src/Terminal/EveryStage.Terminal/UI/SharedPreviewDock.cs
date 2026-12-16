@@ -3,6 +3,7 @@ using EveryStage.Rendering;
 using EveryStage.Rendering.Audio;
 using EveryStage.Terminal.Data;
 using EveryStage.Terminal.Display;
+using EveryStage.Terminal.Documents;
 using EveryStage.Terminal.Playback;
 using EveryStage.Terminal.StateMachine;
 
@@ -13,7 +14,7 @@ namespace EveryStage.Terminal.UI;
 ///
 /// Top row: 「总音量」, 「演讲者视图」 and 「收起」 — the big screen's status, 「停止输出」 and 「黑场」 live
 /// in the title bar. Below it two identical monitor windows whose
-/// captions name their role and path (DEV-19/DEV-22: 播出窗·PGM / 预览窗·PVW, plus 原生/静态/静态（已降级）).
+/// captions name their role and path (DEV-19/DEV-22: 播出窗·PGM / 预览窗·PVW, plus 直通/静态/静态（已降级）).
 /// Each window has its own preview engine and the same compact transport, and either plays
 /// its own content locally or follows the big screen: then it shows exactly what the extended display
 /// shows (<see cref="ProgramMirror"/>, red flashing border) and its transport drives the big screen.
@@ -91,25 +92,15 @@ internal sealed class SharedPreviewDock : Panel
     private bool _deviceConnected;
     private bool _deviceOnProgram;
     private DocumentControlBar? _documentBar;
-    private Func<string, string[], Task<int?>>? _confirmAsync;
-
-    /// <summary>Reload decisions (DEV-06): forwarded to the document bar when it is bound — a
-    /// non-modal notice instead of a modal dialog. See <see cref="DocumentControlBar.ConfirmAsync"/>.</summary>
-    public Func<string, string[], Task<int?>>? ConfirmAsync
-    {
-        get => _confirmAsync;
-        set { _confirmAsync = value; if (_documentBar != null) _documentBar.ConfirmAsync = value; }
-    }
     private DocumentProgramSync? _documentSync;
     // Which window the document bar sits under (0 = top, 1 = bottom), and which engine its
     // DocumentChanged subscription is on — both follow the operator's window (see RefreshDocumentBar).
     private int _documentBarWindow;
     private PlaybackEngine? _documentBarPreview;
-    // 演讲者视图 is never part of this column: it is its own window that opens when a presentation goes on
-    // air on the big screen (once per show; closing it keeps it closed until the next show, or reopen it
-    // from the status row's 演讲者视图 button or right-click menu) and closes when the show ends.
-    private PresenterWindow? _presenterWindow;
-    private object? _presenterShow;
+    private SlideShowSession? _presenterShow;
+    private int _reportedDowngrade;
+    private long _presenterDeadline;
+    private long _presenterCommandAt;
     private bool _documentBarShown;
     private Control? _footer;
     private Control? _runControls;
@@ -160,9 +151,6 @@ internal sealed class SharedPreviewDock : Panel
     /// <summary>"停止输出": take whatever is on the extended display off air.</summary>
     public event Action? StopProgramRequested;
 
-    /// <summary>DEV-11: the presenter window's Space — play/pause exactly as the main window.
-    /// The host wires it to the same TogglePlayPause the PauseProgram hotkey uses.</summary>
-    public event Action? TogglePauseRequested;
 
     /// <summary>「收起 ›」: MainWindow hides the column and gives the page the full width.</summary>
     public event Action? CollapseRequested;
@@ -206,10 +194,10 @@ internal sealed class SharedPreviewDock : Panel
         _toolTip.SetToolTip(_volumeLabel, volumeTip);
         _toolTip.SetToolTip(_masterVolume, volumeTip);
         _toolTip.SetToolTip(_volumePercent, volumeTip);
-        _presenterButton = TextButton("演讲者视图", "打开演讲者视图（需有正在放映的演示文稿）");
+        _presenterButton = TextButton("演讲者视图", "打开 WPS 或 PowerPoint 演讲者视图（需本地直通上屏）");
         _presenterButton.Font = new Font(ModernUi.UiFont, 8.5F);
         _presenterButton.AccessibleName = "打开演讲者视图";
-        _presenterButton.Click += (_, _) => OpenPresenterView(userInitiated: true);
+        _presenterButton.Click += (_, _) => OpenPresenterView(manual: true);
         _collapseButton = TextButton("收起 ›", "收起监看栏，文件区占满整个宽度");
         _collapseButton.Font = new Font(ModernUi.UiFont, 8.5F);
         _collapseButton.Click += (_, _) => CollapseRequested?.Invoke();
@@ -224,7 +212,7 @@ internal sealed class SharedPreviewDock : Panel
             Math.Max(1, _deviceCard.VideoHost.ClientSize.Width), Math.Max(1, _deviceCard.VideoHost.ClientSize.Height));
 
         var presenterMenu = new ContextMenuStrip();
-        var presenterItem = presenterMenu.Items.Add("打开演讲者视图", null, (_, _) => OpenPresenterView(userInitiated: true));
+        var presenterItem = presenterMenu.Items.Add("打开演讲者视图", null, (_, _) => OpenPresenterView(manual: true));
         presenterMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null;
         _presenterButton.ContextMenuStrip = presenterMenu;
 
@@ -471,6 +459,7 @@ internal sealed class SharedPreviewDock : Panel
     /// <summary>The Program engine, or null while no extended display is bound.</summary>
     public void AttachProgram(PlaybackEngine? program)
     {
+        if (!ReferenceEquals(_program, program)) _reportedDowngrade = 0;
         _program = program;
         if (program == null) ReleaseProgramWindow();
         RefreshNow();
@@ -534,10 +523,6 @@ internal sealed class SharedPreviewDock : Panel
     {
         _documentSync = sync;
         _documentBar = new DocumentControlBar(sync, _toolTip, ButtonHeight) { Visible = false };
-        _documentBar.ConfirmAsync = _confirmAsync;
-        // DEV-21: the no-frame prompt after 结束放映, on the same non-modal toast surface
-        // the presenter window uses (resolved at call time, when the dock has a form).
-        _documentBar.NotifyToast = message => (FindForm() as MainWindow)?.ShowToast(message, ToastSeverity.Warning);
         _documentBar.StopProgramRequested += () => StopProgramRequested?.Invoke();
         _documentBar.Changed += RefreshNow;
         Controls.Add(_documentBar);
@@ -578,34 +563,31 @@ internal sealed class SharedPreviewDock : Panel
     private static bool HasDocument(PlaybackEngine? engine) =>
         engine?.Document is { Mode: not (DocumentPlaybackMode.None or DocumentPlaybackMode.Cover) };
 
-    private EveryStage.Terminal.Documents.SlideShowSession? CurrentShow =>
-        _program?.DocumentMode == DocumentPlaybackMode.NativeShow ? _program.OfficeSession as EveryStage.Terminal.Documents.SlideShowSession : null;
+    private SlideShowSession? CurrentShow =>
+        _program is { IsPassthroughHandoff: true, OfficeSession: SlideShowSession { CanActivatePresenter: true } show }
+            ? show : null;
 
-    /// <summary>演讲者视图: a normal, resizable and maximizable window (like a presentation program's own
-    /// presenter view) for the show running on the big screen. DEV-11: only a user-initiated open
-    /// brings the window forward — an automatic open (a new show appearing) never steals focus.</summary>
-    private void OpenPresenterView(bool userInitiated = false)
+    private void OpenPresenterView(bool manual = false)
     {
-        if (_presenterWindow is { IsDisposed: false })
-        {
-            if (!userInitiated) return;
-            if (_presenterWindow.WindowState == FormWindowState.Minimized) _presenterWindow.WindowState = FormWindowState.Normal;
-            _presenterWindow.Activate();
-            return;
-        }
-        var owner = FindForm();
-        if (owner == null || !owner.Visible) return;
-        _presenterWindow = new PresenterWindow(() => CurrentShow, () => ProgramScreenBounds?.Invoke(), () => _program,
-            message => (FindForm() as MainWindow)?.ShowToast(message, ToastSeverity.Warning),
-            stopRequested: () => StopProgramRequested?.Invoke(),
-            togglePauseRequested: () => TogglePauseRequested?.Invoke());
-        // Open on the operator's screen, never on top of the big screen.
-        var work = Screen.FromControl(owner).WorkingArea;
-        _presenterWindow.StartPosition = FormStartPosition.Manual;
-        _presenterWindow.Size = new Size(Math.Min(_presenterWindow.Width, work.Width), Math.Min(_presenterWindow.Height, work.Height));
-        _presenterWindow.Location = new Point(work.Left + (work.Width - _presenterWindow.Width) / 2, work.Top + (work.Height - _presenterWindow.Height) / 2);
-        _presenterWindow.Show(owner);
-        if (userInitiated) _presenterWindow.Activate();
+        if (CurrentShow is not { } show) return;
+        _presenterShow = show;
+        long now = Environment.TickCount64;
+        _presenterDeadline = now + 8000;
+        // Give the normal launch time to finish before trying a live command.
+        // Manual requests need not wait a second time.
+        _presenterCommandAt = !manual && show.Suite == OfficeSuite.Wps ? now + 2000 : 0;
+        if (!TryShowPresenter(show) && FindForm() is { Visible: true })
+            _ = show.RequestPresenterAsync(manual, tryMenu: manual);
+    }
+
+    private bool TryShowPresenter(SlideShowSession show)
+    {
+        if (FindForm() is not { Visible: true } owner) return false;
+        if (!show.TryActivatePresenter(Screen.FromControl(owner).WorkingArea)) return false;
+        _presenterDeadline = 0;
+        _presenterCommandAt = 0;
+        show.ReportPresenterActivation(true);
+        return true;
     }
 
     /// <summary>Extra stop condition supplied by the host (background music playing): the dock's own
@@ -625,12 +607,36 @@ internal sealed class SharedPreviewDock : Panel
         var palette = MonitorPalette;
         _documentSync?.FollowProgramShow();
         RefreshDocumentBar();
+        if (_program is { DocumentDowngraded: true } downgraded
+            && _reportedDowngrade != downgraded.DocumentDowngradeCount
+            && downgraded.Document?.Notice is { Length: > 0 } reason
+            && FindForm() is MainWindow host)
+        {
+            _reportedDowngrade = downgraded.DocumentDowngradeCount;
+            host.ShowToast(reason, ToastSeverity.Warning);
+        }
         var show = CurrentShow;
         if (!ReferenceEquals(show, _presenterShow))
         {
             _presenterShow = show;
+            _presenterDeadline = 0;
+            _presenterCommandAt = 0;
             if (show != null) OpenPresenterView();
-            else if (_presenterWindow is { IsDisposed: false }) _presenterWindow.Close();
+        }
+        else if (show != null && _presenterDeadline != 0 && !TryShowPresenter(show))
+        {
+            long now = Environment.TickCount64;
+            if (now >= _presenterDeadline)
+            {
+                _presenterDeadline = 0;
+                show.ReportPresenterActivation(false);
+                (FindForm() as MainWindow)?.ShowToast(show.PresenterFailureMessage, ToastSeverity.Warning);
+            }
+            else if (_presenterCommandAt != 0 && now >= _presenterCommandAt && FindForm() is { Visible: true })
+            {
+                _presenterCommandAt = 0;
+                _ = show.RequestPresenterAsync(manual: false, tryMenu: true);
+            }
         }
 
         bool programLive = _stateMachine.State == OutputState.Active;
@@ -675,7 +681,6 @@ internal sealed class SharedPreviewDock : Panel
             _toolTip.Dispose();
             foreach (var window in _windows) window.Dispose();
             _placeholder?.Dispose();
-            _presenterWindow?.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -872,7 +877,7 @@ internal sealed class SharedPreviewDock : Panel
 
         /// <summary>DEV-19: the document path word for the caption — presentation files only
         /// (other documents have no native/static distinction to name). A downgraded show is
-        /// "静态（已降级）", never "原生"; a direct (passthrough) show is "直通"; a presentation
+        /// "静态（已降级）"; a direct (passthrough) show is "直通"; a presentation
         /// still opening (Cover) or in any other mode names no path rather than guessing. The
         /// preview channel always browses static slides, so it reads 静态 by construction — except
         /// a passthrough item, whose preview is the deck's cover under the 直通 mode.</summary>
@@ -883,7 +888,6 @@ internal sealed class SharedPreviewDock : Panel
             if (engine.DocumentDowngraded) return "静态（已降级）";
             return engine.DocumentMode switch
             {
-                DocumentPlaybackMode.NativeShow => "原生",
                 DocumentPlaybackMode.StaticSlides => "静态",
                 DocumentPlaybackMode.PassthroughShow => "直通",
                 _ => "",
@@ -921,15 +925,15 @@ internal sealed class SharedPreviewDock : Panel
             // The caption strip carries the role in solid colour (red wash while following,
             // green wash while previewing) — no glass/blur: the surface is captured, and a
             // DWM backdrop would be fragile here. High-contrast themes keep system colours.
-            // The mode word names the real document path — 原生 / 静态 / 静态（已降级） — and
-            // is never "原生" after a downgrade. No PGM label when the window is not
+            // The mode word names the real document path — 直通 / 静态 / 静态（已降级）.
+            // No PGM label when the window is not
             // following a live LocalMedia program (no extended screen, device cast, output
             // stopped): the label is earned by following, not by being the first window.
             bool isProgram = _synced && programLive && source == ProgramSource.LocalMedia;
             string pathTag = engine == null ? "" : DocumentPathTag(engine);
             string pathSuffix = pathTag == "" ? "" : " · " + pathTag;
             // DEV-19: while a document opens, the caption carries the same progress wording
-            // the open reports ("正在打开…"/"正在原生播放…") instead of a bare 加载中.
+            // the open reports ("正在打开…"/"正在直通放映…") instead of a bare 加载中.
             string loadingText = file?.Kind == MediaKind.Document && engine?.CurrentContentNote is { } note && note != ""
                 ? note : "加载中";
             string caption = _synced

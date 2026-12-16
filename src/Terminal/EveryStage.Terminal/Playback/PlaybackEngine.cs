@@ -741,12 +741,19 @@ public sealed partial class PlaybackEngine : IDisposable
         // A passthrough Take is the exception: the show window itself is the picture, so no curtain
         // may cover the screen for it — the flag is read by the transition layer's switch handler
         // before the show is ready, and the handoff hides the output window once it is.
-        PassthroughTakePending = Channel == PlaybackChannel.Program && file.Kind == MediaKind.Document
-            && DocumentFormats.Of(file.SourcePath) == DocumentFormat.Presentation
-            && DocumentPlaybackSettings.EffectivePresentationMode(
-                file.Document?.PresentationMode ?? PresentationMode.Auto, _settingsStore.Current,
-                OfficeInstallation.PickPassthroughSuite(_settingsStore.Current.PassthroughSuite) != null)
-                == PresentationMode.Passthrough;
+        OfficeSuite? directSuite = null;
+        if (!IsActivityCue && file.Kind == MediaKind.Document && DocumentFormats.Of(file.SourcePath) == DocumentFormat.Presentation)
+        {
+            var app = _settingsStore.Current;
+            var mode = file.Document?.PresentationMode ?? PresentationMode.Auto;
+            if (app.PassthroughEnabled && mode != PresentationMode.Static &&
+                OfficeInstallation.PickPassthroughSuite(app.PassthroughSuite) is { } suite &&
+                DocumentPlaybackSettings.EffectivePresentationMode(mode, app, suiteAvailable: true,
+                    needsShow: mode == PresentationMode.Auto && PresentationInspector.Inspect(file.SourcePath).NeedsNativeShow)
+                    == PresentationMode.Passthrough)
+                directSuite = suite;
+        }
+        PassthroughTakePending = Channel == PlaybackChannel.Program && directSuite.HasValue;
         if (Channel == PlaybackChannel.Program) ProgramContentSwitching?.Invoke(file);
 
         // The previous document (PDF view, editor / slide-show session, captured frame) keeps drawing
@@ -778,7 +785,7 @@ public sealed partial class PlaybackEngine : IDisposable
 
             case MediaKind.Document:
                 _videoController?.Stop();
-                WithDocumentUiContext(() => PlayDocument(file));
+                WithDocumentUiContext(() => PlayDocument(file, directSuite));
                 break;
 
             case MediaKind.Video:
@@ -919,7 +926,10 @@ public sealed partial class PlaybackEngine : IDisposable
             case MediaKind.Document:
                 // GetOrConvertAsync is itself serialized, so a warm-up still running when the
                 // item is actually reached is joined by the real play, never duplicated.
-                if (DocumentFormats.IsOffice(nextFile.SourcePath) && ConversionCache.TryGet(nextFile.SourcePath) == null)
+                if (CanWarmConversion(nextFile) && ConversionCache.TryGet(nextFile.SourcePath) == null
+                    && !_currentActivity.Files.Any(item => item.Kind == MediaKind.Document
+                        && string.Equals(item.SourcePath, nextFile.SourcePath, StringComparison.OrdinalIgnoreCase)
+                        && !CanWarmConversion(item)))
                     _ = WarmNextConversionAsync(nextFile);
                 break;
             case MediaKind.Video:

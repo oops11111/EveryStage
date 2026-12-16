@@ -211,7 +211,7 @@ public sealed partial class PlaybackEngine
 
     /// <summary>PlayFile's Document branch. The previous document keeps showing until the new one has
     /// its first picture (pre-roll), then it is released.</summary>
-    private void PlayDocument(MediaFile file)
+    private void PlayDocument(MediaFile file, OfficeSuite? directSuite)
     {
         var settings = file.Document ?? new DocumentPlaybackSettings();
         var format = DocumentFormats.Of(file.SourcePath);
@@ -251,51 +251,28 @@ public sealed partial class PlaybackEngine
                 }
                 break;
             case DocumentFormat.Presentation:
-                var mode = settings.PresentationMode;
-                if (mode == PresentationMode.Auto)
-                    mode = PresentationInspector.Inspect(file.SourcePath).NeedsNativeShow ? PresentationMode.Native : PresentationMode.Static;
                 int startSlide = slide ?? Math.Max(1, settings.StartPage);
-                var app = _settingsStore.Current;
-                OfficeSuite? passthroughSuite = mode == PresentationMode.Passthrough
-                    ? OfficeInstallation.PickPassthroughSuite(app.PassthroughSuite) : null;
-                mode = DocumentPlaybackSettings.EffectivePresentationMode(mode, app, passthroughSuite != null);
-                // The native show runs only for Program, i.e. on the extended display: the Preview channel
-                // always browses static slides, so a full-screen show window never covers the operator's
-                // screen. Taking the item starts the show on the big screen at the previewed slide.
-                // Passthrough is the same shape, except the show window itself is the picture: Preview
-                // shows the deck's cover and the show runs only on Program.
-                bool showOnProgram = mode is PresentationMode.Native or PresentationMode.Passthrough && Channel == PlaybackChannel.Program;
-                if (mode == PresentationMode.Passthrough && Channel == PlaybackChannel.Preview)
+                if (directSuite is { } suiteForShow)
                 {
                     _documentMode = DocumentPlaybackMode.PassthroughShow;
-                    _documentNotice = "直通模式：放映由 WPS/PowerPoint 直接上扩展屏，终端机不采集画面；翻页在演讲者视图里，内嵌音频淡出做不到。";
-                    CompleteDocumentRetirement();
-                    _output.ShowImageSurface();
-                    ShowOfficeDocumentPreview(file);
-                }
-                else if (showOnProgram && mode == PresentationMode.Passthrough && passthroughSuite is { } directSuite)
-                {
-                    _documentMode = DocumentPlaybackMode.PassthroughShow;
-                    _ = PlayPassthroughAsync(file, directSuite, settings, startSlide);
-                }
-                else if (showOnProgram && OfficeInstallation.PickPresentation() is { } showSuite)
-                {
-                    _documentMode = DocumentPlaybackMode.NativeShow;
-                    if (settings.PresentationMode == PresentationMode.Passthrough)
-                        _documentNotice = !app.PassthroughEnabled
-                            ? "直通模式已关闭，已用原生放映（画面经终端机采集）。"
-                            : "没有可用的直通套件，已用原生放映（画面经终端机采集）。";
-                    _ = PlayNativeShowAsync(file, showSuite, settings, startSlide);
+                    if (Channel == PlaybackChannel.Program)
+                        _ = PlayPassthroughAsync(file, suiteForShow, settings, startSlide);
+                    else
+                    {
+                        _documentNotice = "直通预览仅显示封面，上屏后在 WPS 或 PowerPoint 的演讲者视图中翻页。";
+                        CompleteDocumentRetirement();
+                        _output.ShowImageSurface();
+                        ShowOfficeDocumentPreview(file);
+                    }
                 }
                 else
                 {
                     _documentMode = DocumentPlaybackMode.StaticSlides;
-                    _documentNotice = mode == PresentationMode.Native && Channel == PlaybackChannel.Preview && OfficeInstallation.PickPresentation() != null
-                            ? "预览为静态幻灯片；投到大屏后原生放映（含动画、转场和嵌入媒体），放映窗口只在扩展屏上"
-                        : mode != PresentationMode.Native ? "静态幻灯片：不含动画、转场和嵌入媒体"
-                        : OfficeInstallation.WpsInstalledWithoutAutomation
-                            ? "以静态幻灯片播放（不含动画、转场和嵌入媒体）。" + OfficeInstallation.WpsAutomationDisabledHint
-                            : "未安装 PowerPoint/WPS 演示：以静态幻灯片播放（不含动画、转场和嵌入媒体）";
+                    _documentNotice = settings.PresentationMode == PresentationMode.Passthrough
+                        ? !_settingsStore.Current.PassthroughEnabled
+                            ? "直通模式已关闭，已改用静态幻灯片。"
+                            : "没有可用的 WPS 或 PowerPoint，已改用静态幻灯片。"
+                        : "静态幻灯片：不含动画、转场和嵌入媒体";
                     _ = PlayConvertedAsync(file, settings, new PdfViewportState(startSlide - 1, 0, PdfDisplayMode.SinglePage, PdfZoomMode.FitPage));
                 }
                 break;
@@ -379,6 +356,24 @@ public sealed partial class PlaybackEngine
         }
     }
 
+    // A background PDF export can close the same Office document that a direct
+    // Take is about to run. Auto may choose direct at Take time, so only warm
+    // explicitly static decks while passthrough is enabled. On-demand conversion
+    // (including a real fallback) remains available.
+    internal static bool CanWarmConversion(MediaFile file, AppSettings app) =>
+        file.Kind == MediaKind.Document && DocumentFormats.Of(file.SourcePath) switch
+        {
+            DocumentFormat.Word => true,
+            DocumentFormat.Presentation => !app.PassthroughEnabled
+                || file.Document?.PresentationMode == PresentationMode.Static,
+            _ => false,
+        };
+
+    internal bool CanWarmConversion(MediaFile file) => CanWarmConversion(file, _settingsStore.Current);
+
+    internal static bool UseWpsPresenterWindow(AppSettings app, OfficeSuite suite) =>
+        app.PassthroughEnabled && app.WpsPresenterCompatibility && suite == OfficeSuite.Wps;
+
     internal static bool ShouldPrewarmDocuments(AppSettings app) =>
         app.PassthroughEnabled && app.PassthroughPreheatDocuments;
 
@@ -388,6 +383,8 @@ public sealed partial class PlaybackEngine
     private void OnPrewarmSettingsChanged(AppSettings app)
     {
         if (Channel != PlaybackChannel.Program) return;
+        if (UseWpsPresenterWindow(app, OfficeSuite.Wps))
+            OfficeSessions.ReleasePrewarmedDocuments(suite: OfficeSuite.Wps);
         if (!ShouldPrewarmNextShow(app)) OfficeSessions.ReleasePrewarmedDocuments(nextOnly: true);
         if (!ShouldPrewarmDocuments(app)) OfficeSessions.ReleasePrewarmedDocuments(nextOnly: false);
     }
@@ -426,10 +423,13 @@ public sealed partial class PlaybackEngine
     private void PrewarmActivityConversions(Activity activity)
     {
         int version = _prewarmVersion;
+        var reserved = activity.Files
+            .Where(file => file.Kind == MediaKind.Document && !CanWarmConversion(file))
+            .Select(file => file.SourcePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         string[] paths = activity.Files
-            .Where(file => file.Kind == MediaKind.Document
-                && DocumentFormats.Of(file.SourcePath) is DocumentFormat.Word or DocumentFormat.Presentation)
+            .Where(file => CanWarmConversion(file) && !reserved.Contains(file.SourcePath))
             .Select(file => file.SourcePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         _ = PrewarmActivityConversionsAsync(paths, version);
     }
@@ -485,7 +485,7 @@ public sealed partial class PlaybackEngine
                 if (OfficeSessions.Sessions.OfType<SlideShowSession>().Any(show =>
                     string.Equals(show.SourcePath, file.SourcePath, StringComparison.OrdinalIgnoreCase))) continue;
                 var suite = OfficeInstallation.PickPassthroughSuite(app.PassthroughSuite);
-                if (suite == null) return;
+                if (suite == null || UseWpsPresenterWindow(app, suite.Value)) return;
                 var settings = file.Document ?? new DocumentPlaybackSettings();
                 var session = OfficeSessions.AcquireSlideShow(file.SourcePath, suite.Value, Math.Max(1, settings.StartPage),
                     settings.EndPage, settings.Loop, forProgram: false, programBounds: OfficeSessionManager.ParkingBounds, directToScreen: true);
@@ -498,7 +498,7 @@ public sealed partial class PlaybackEngine
                     _ = OfficeSessions.ReleaseAsync(session);
                     continue;
                 }
-                if (!Current(file))
+                if (!Current(file) || UseWpsPresenterWindow(_settingsStore.Current, suite.Value))
                 {
                     _ = OfficeSessions.ReleaseAsync(session);
                     return;
@@ -602,105 +602,7 @@ public sealed partial class PlaybackEngine
         ShowLatestOfficeFrame(force: true);
     }
 
-    private async Task PlayNativeShowAsync(MediaFile file, OfficeSuite suite, DocumentPlaybackSettings settings, int startSlide, bool triedOther = false)
-    {
-        int version = _contentLoadVersion;
-        var bounds = _output.OutputScreenBounds;
-        var session = OfficeSessions.AcquireSlideShow(file.SourcePath, suite, startSlide, settings.EndPage, settings.Loop,
-            forProgram: bounds != null, programBounds: bounds ?? OfficeSessionManager.ParkingBounds);
-        var app = _settingsStore.Current;
-        session.TransitionPolicy = (SlideTransitionFor(file) != null, app.KeepMorphTransitions, app.KeepAutoAdvanceTransitions);
-        string? noticeBeforeOpen = BeginOpenProgress(session);
-        try
-        {
-            await session.EnsureOpenAsync(settings);
-        }
-        catch (Exception ex)
-        {
-            EndOpenProgress(session, version);
-            _ = OfficeSessions.ReleaseAsync(session);
-            if (version != _contentLoadVersion || !ReferenceEquals(file, _currentFile)) return;
-            // PowerPoint refuses some files that WPS Presentation opens (and the other way round): try the
-            // other installed engine once before giving up.
-            var other = suite == OfficeSuite.MicrosoftOffice ? OfficeSuite.Wps : OfficeSuite.MicrosoftOffice;
-            bool otherInstalled = OfficeInstallation.IsRegistered(other == OfficeSuite.Wps ? OfficeInstallation.WpsPresentation : OfficeInstallation.PowerPoint);
-            if (!triedOther && otherInstalled && ex is OfficeOperationException { Stage: OfficeStage.OpenFile or OfficeStage.StartSlideShow or OfficeStage.GetWindow })
-            {
-                DocLog.LogEvent("show_engine_fallback", file.SourcePath, session.SuiteName, session.Version, ex.Message);
-                await PlayNativeShowAsync(file, other, settings, startSlide, triedOther: true);
-                return;
-            }
-            if (ex is OfficeOperationException office)
-            {
-                // No engine could run the show: play the slides statically instead of failing.
-                // DEV-20: mark the downgrade (and count it) so the UI can say so plainly —
-                // the saved PresentationMode is untouched, so the item is not recorded as
-                // natively played.
-                _documentMode = DocumentPlaybackMode.StaticSlides;
-                _documentDowngraded = true;
-                _documentDowngradeCount++;
-                _documentNotice = $"原生放映失败（{OfficeOperationException.StageName(office.Stage)}：{office.Message}），已改为静态幻灯片（不含动画、转场和嵌入媒体）";
-                RaiseDocumentChanged();
-                await PlayConvertedAsync(file, settings, new PdfViewportState(startSlide - 1, 0, PdfDisplayMode.SinglePage, PdfZoomMode.FitPage));
-                return;
-            }
-            CompleteDocumentRetirement();
-            OnImageOrDocumentFailed(file, ex);
-            return;
-        }
-        if (version != _contentLoadVersion || !ReferenceEquals(file, _currentFile))
-        {
-            EndOpenProgress(session, version);
-            _ = OfficeSessions.ReleaseAsync(session);
-            return;
-        }
-        // A session adopted from the park is already running: verify it is still alive (a dead one
-        // is never resurrected — release it and cold-start once) and navigate it to the requested
-        // slide instead of restarting the show.
-        bool adopted = session.AdoptedFromPark;
-        session.AdoptedFromPark = false;
-        if (adopted && !await session.VerifyAliveForAdoptAsync())
-        {
-            EndOpenProgress(session, version);
-            _ = OfficeSessions.ReleaseAsync(session);
-            if (version == _contentLoadVersion && ReferenceEquals(file, _currentFile))
-                await PlayNativeShowAsync(file, suite, settings, startSlide, triedOther);
-            return;
-        }
-        // DEV-01: discard on arrival — the verify above is an await, so a stop (or a superseding
-        // play) may have landed while it ran. Never attach or show this session afterwards.
-        if (version != _contentLoadVersion || !ReferenceEquals(file, _currentFile))
-        {
-            EndOpenProgress(session, version);
-            _ = OfficeSessions.ReleaseAsync(session);
-            return;
-        }
-        EndOpenProgress(session, version);
-        _documentNotice = noticeBeforeOpen;
-        AttachOfficeSession(session);
-        if (Channel == PlaybackChannel.Preview)
-        {
-            _presenter = new PresenterView();
-            _presenterBrowseSlide = 0;
-        }
-        // An adopted show navigates before the first frame is posted: the Jump's transition hold
-        // freezes the previous program picture, so the audience never sees the parked slide.
-        if (adopted && session.Position.Slide != startSlide)
-            await SlideCommandAsync(s => s.GoToSlideAsync(startSlide), "转到指定页", SlideMove.Jump);
-        // Once attached, retirement owns the reference even if a stop lands during the jump.
-        if (version != _contentLoadVersion || !ReferenceEquals(file, _currentFile)) return;
-        ShowLatestOfficeFrame(force: true);
-        if (settings.SecondsPerPage is > 0) ArmDocumentAutoTimer(file, settings);
-        _ = WatchForBlankShowAsync(file, session, settings, startSlide, version);
-    }
-
-    /// <summary>Passthrough: the same deck as <see cref="PlayNativeShowAsync"/>, except the show
-    /// window itself is the picture — no capture, no transition strip, no software transitions.
-    /// The deck's own transitions render as authored; paging is driven in the presenter's own
-    /// view, never by the Terminal. A current-position Take can resume a remembered
-    /// page of an unchanged document. Any failure falls back to the
-    /// captured native show (which itself falls back to static slides), with the reason on
-    /// screen; the saved PresentationMode is never rewritten.</summary>
+    // Office renders directly on the extension. Never reopen a failed deck for capture.
     private async Task PlayPassthroughAsync(MediaFile file, OfficeSuite suite, DocumentPlaybackSettings settings, int startSlide)
     {
         int version = _contentLoadVersion;
@@ -719,7 +621,8 @@ public sealed partial class PlaybackEngine
             && last.Slide >= startSlide && last.Slide <= (settings.EndPage ?? int.MaxValue))
             startSlide = last.Slide;
         var session = OfficeSessions.AcquireSlideShow(file.SourcePath, suite, startSlide, settings.EndPage, settings.Loop,
-            forProgram: false, programBounds: bounds.Value, directToScreen: true);
+            forProgram: false, programBounds: bounds.Value, directToScreen: true,
+            visiblePresenterDocument: UseWpsPresenterWindow(_settingsStore.Current, suite));
         // A passthrough show keeps the deck's own transitions: nothing is stripped and no
         // software transition is added — the application's own rendering is the picture.
         session.TransitionPolicy = (false, true, true);
@@ -732,7 +635,7 @@ public sealed partial class PlaybackEngine
         try
         {
             if (!await session.EnsureDirectShowAsync(settings, bounds.Value, Current)) return;
-            bool alive = await session.VerifyAliveForAdoptAsync();
+            bool alive = await session.VerifyAliveForAdoptAsync(Current);
             if (!Current()) return;
             if (!alive || !session.HasLiveDirectWindow)
                 throw new OfficeOperationException(OfficeStage.Control, session.SuiteName, session.Version, "直通放映窗口已断开");
@@ -751,8 +654,8 @@ public sealed partial class PlaybackEngine
             if (!Current()) return;
             string reason = ex is OfficeOperationException office
                 ? $"{OfficeOperationException.StageName(office.Stage)}：{office.Message}" : ex.Message;
-            DocLog.LogEvent("passthrough_fallback_native", file.SourcePath, session.SuiteName, session.Version, reason);
-            fallback = $"直通失败（{reason}），已回原生放映（画面经终端机采集）。";
+            DocLog.LogEvent("passthrough_fallback_static", file.SourcePath, session.SuiteName, session.Version, reason);
+            fallback = $"直通失败（{reason}），已改为静态幻灯片（不含动画、转场和嵌入媒体）。";
         }
         finally
         {
@@ -761,7 +664,7 @@ public sealed partial class PlaybackEngine
         }
         if (fallback != null)
         {
-            if (Current()) FallBackToNativeShow(file, settings, suite, startSlide, fallback);
+            if (Current()) await FallBackToStaticSlidesAsync(file, settings, startSlide, fallback);
             return;
         }
         _documentNotice = noticeBeforeOpen;
@@ -777,43 +680,11 @@ public sealed partial class PlaybackEngine
         }
     }
 
-    /// <summary>Passthrough failed: run the same deck as a captured native show, with the reason
-    /// on screen. The native path falls back to static slides itself if no engine can run it.</summary>
-    private void FallBackToNativeShow(MediaFile file, DocumentPlaybackSettings settings, OfficeSuite suite, int startSlide, string notice)
-    {
-        PassthroughTakePending = false;
-        _documentMode = DocumentPlaybackMode.NativeShow;
-        _documentNotice = notice;
-        RaiseDocumentChanged();
-        _ = PlayNativeShowAsync(file, suite, settings, startSlide);
-    }
-
-    /// <summary>Some slide-show engines (WPS Presentation's GPU-rendered show on this test machine) cannot
-    /// be captured: every frame is black. If the show stays completely black for four seconds, switch the
-    /// item to static slides instead of putting a black screen on Program.</summary>
-    private async Task WatchForBlankShowAsync(MediaFile file, SlideShowSession session, DocumentPlaybackSettings settings, int startSlide, int version)
-    {
-        await Task.Delay(4000);
-        if (version != _contentLoadVersion || !ReferenceEquals(session, _officeSession) || session.Status != OfficeSessionStatus.Ready) return;
-        var frame = session.AcquireLatestFrame();
-        bool blank;
-        try { blank = frame == null || CaptureFrames.IsBlank(frame.Bitmap); }
-        finally { frame?.Release(); }
-        if (!blank) return;
-        DocLog.LogEvent("show_capture_blank", file.SourcePath, session.SuiteName, session.Version, "falling back to static slides");
-        await FallBackToStaticSlidesAsync(file, settings, Math.Max(startSlide, session.Position.Slide),
-            $"{session.SuiteName} 的放映画面无法捕获，已改为静态幻灯片（不含动画、转场和嵌入媒体）");
-    }
-
-    /// <summary>The native show cannot continue (capture blank, application crashed): replace it with
-    /// static slides at <paramref name="slide"/>, keeping the reason on screen.</summary>
     private async Task FallBackToStaticSlidesAsync(MediaFile file, DocumentPlaybackSettings settings, int slide, string notice)
     {
+        PassthroughTakePending = false;
         RetireDocument();
         _documentMode = DocumentPlaybackMode.StaticSlides;
-        // DEV-20: same downgrade mark as the open-failure path (the blank-capture and
-        // crash paths both land here). Callers already word the notice with the
-        // "不含动画、转场和嵌入媒体" clause.
         _documentDowngraded = true;
         _documentDowngradeCount++;
         _documentNotice = notice;
@@ -823,7 +694,7 @@ public sealed partial class PlaybackEngine
     // ── Office frames and session state ──────────────────────────────────────────────────────────
 
     /// <summary>Starts open-progress reporting for <paramref name="session"/> (DEV-02): the session's
-    /// "正在打开…" / "正在原生播放…" reports reach the Preview heading through the document notice.
+    /// "正在打开…" / "正在直通放映…" reports reach the Preview heading through the document notice.
     /// Returns the notice the open must restore when it finishes. Reports are marshaled to the UI
     /// thread and ignored once the open ends, so a report queued earlier never overwrites a newer
     /// notice. Never a modal, never blocking: F12/Esc keep working while the open runs.</summary>
@@ -948,22 +819,8 @@ public sealed partial class PlaybackEngine
             if (session == null || _currentFile == null) return;
             if (session.Status == OfficeSessionStatus.Failed && session.Error is { } error)
             {
-                if (session is SlideShowSession crashed && error.Stage == OfficeStage.Control
-                    && _documentMode is DocumentPlaybackMode.NativeShow or DocumentPlaybackMode.PassthroughShow)
+                if (session is SlideShowSession crashed && _documentMode == DocumentPlaybackMode.PassthroughShow)
                 {
-                    // The presentation application died mid-show. A captured show falls back to
-                    // static slides, as before; a direct show falls back one step only, to the
-                    // captured show — the deck is still playable through the Terminal, and the
-                    // captured path falls back to static itself if no engine can run it.
-                    if (_documentMode == DocumentPlaybackMode.PassthroughShow)
-                    {
-                        DocLog.LogEvent("passthrough_fallback_native", _currentFile.SourcePath, crashed.SuiteName, crashed.Version, "application exited mid-show");
-                        SetPassthroughHandoff(false);
-                        DetachOfficeSession(release: true);
-                        WithDocumentUiContext(() => FallBackToNativeShow(_currentFile, _currentFile.Document ?? new DocumentPlaybackSettings(),
-                            crashed.Suite, crashed.Position.Slide, $"{error.Message}，已回原生放映（画面经终端机采集）。"));
-                        return;
-                    }
                     DocLog.LogEvent("show_application_exited", _currentFile.SourcePath, crashed.SuiteName, crashed.Version, "falling back to static slides");
                     _ = WithDocumentUiContext(() => FallBackToStaticSlidesAsync(_currentFile, _currentFile.Document ?? new DocumentPlaybackSettings(), crashed.Position.Slide,
                         $"{error.Message}，已改为静态幻灯片（不含动画、转场和嵌入媒体）"));
@@ -1128,7 +985,9 @@ public sealed partial class PlaybackEngine
     public Task<bool> SetWriterPageFitAsync(bool wholePage) => _officeSession is WriterSession writer
         ? RunDocumentCommandAsync(() => writer.SetPageFitAsync(wholePage), wholePage ? "适应页面" : "适应宽度") : Task.FromResult(false);
 
-    /// <summary>"原生 / 静态": replays the current presentation in the other mode at the same slide. Changes
+    internal bool CanStartDirectShow => _settingsStore.Current.PassthroughEnabled && OfficeInstallation.HasPresentation;
+
+    /// <summary>"直通 / 静态": replays the current presentation in the other mode at the same slide. Changes
     /// this item's setting in memory (saved with the activity / library like any other setting).</summary>
     public void SwitchPresentationMode(PresentationMode mode)
     {

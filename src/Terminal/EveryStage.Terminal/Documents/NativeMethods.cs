@@ -85,14 +85,15 @@ internal static class NativeMethods
         return best;
     }
 
-    /// <summary>Visible top-level windows owned by <paramref name="processId"/>.</summary>
-    public static List<IntPtr> TopLevelWindowsOf(int processId)
+    /// <summary>Top-level windows owned by <paramref name="processId"/>. Hidden
+    /// windows are excluded unless explicitly requested for presenter discovery.</summary>
+    public static List<IntPtr> TopLevelWindowsOf(int processId, bool includeHidden = false)
     {
         var result = new List<IntPtr>();
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == processId && IsWindowVisible(hwnd)) result.Add(hwnd);
+            if (pid == processId && (includeHidden || IsWindowVisible(hwnd))) result.Add(hwnd);
             return true;
         }, IntPtr.Zero);
         return result;

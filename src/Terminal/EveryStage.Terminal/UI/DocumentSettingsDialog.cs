@@ -9,8 +9,8 @@ namespace EveryStage.Terminal.UI;
 /// <item>PDF: reading mode, start page and position inside it, end page, zoom, live sync, automatic
 ///   scrolling / page interval.</item>
 /// <item>Word: editor (WPS / Microsoft Word / read-only preview), allow editing, live sync, initial scroll.</item>
-/// <item>Presentation: native / static / automatic, start and end slide, automatic advance, loop
-///   (live sync is stored but not shown — unverified for the native show, DEV-04(7)); the
+/// <item>Presentation: automatic / static / direct, start and end slide, automatic advance, loop
+///   (live sync is stored but not shown — unavailable for direct playback); the
 ///   five presentation fields are also editable in place on the 详情面板.</item>
 /// <item>Spreadsheet: no playback rows — a sheet cannot play directly (DEV-04); stored
 ///   progress/sync values are preserved untouched.</item>
@@ -94,8 +94,13 @@ public sealed class DocumentSettingsDialog : Form
                 Row("初始滚动位置 (%)", _scroll);
                 break;
             case DocumentFormat.Presentation:
-                _presentationMode = Combo("自动（有动画/转场/媒体时原生放映）", "原生放映", "静态幻灯片", "本地直通");
-                _presentationMode.SelectedIndex = (int)_settings.PresentationMode;
+                _presentationMode = Combo("自动（有动画、转场或媒体时优先直通）", "静态幻灯片", "本地直通");
+                _presentationMode.SelectedIndex = _settings.PresentationMode switch
+                {
+                    PresentationMode.Static => 1,
+                    PresentationMode.Passthrough => 2,
+                    _ => 0,
+                };
                 Row("放映方式", _presentationMode);
                 _startPage = Number(1, 10000, _settings.StartPage);
                 Row("起始幻灯片", _startPage);
@@ -144,7 +149,7 @@ public sealed class DocumentSettingsDialog : Form
         {
             Text = _format switch
             {
-                DocumentFormat.Presentation => "静态幻灯片不保留动画、转场和嵌入音视频；未安装 PowerPoint/WPS 时自动使用静态模式。本地直通：由 WPS/PowerPoint 直接在扩展屏上放映（需在设置里打开直通总开关），终端机不采集画面，翻页在演讲者视图里，内嵌音频淡出做不到；直通失败时自动回原生放映、再回静态，并提示。播放结束后执行此项的“完成后动作”。大屏实时跟随预览未经原生放映验证，暂不在此显示；已有设置保持不变。",
+                DocumentFormat.Presentation => "静态幻灯片不含动画、转场和嵌入音视频。启用「PPT 直通模式」并连接扩展屏后，本地直通由 WPS 或 PowerPoint 放映，在套件的演讲者视图翻页。直通不可用时改用静态幻灯片。黑场只遮盖直通画面，声音继续播放。",
                 DocumentFormat.Word => "编辑器窗口留在操作员屏幕，大屏显示其文档区域的画面。关闭实时同步后，修改只在点“更新大屏”时上屏。",
                 DocumentFormat.Spreadsheet => "表格不能直接播放，请另存为 PDF 后再加入活动。",
                 _ => "连续滚动按“每页用时”平滑滚动；单页模式按此间隔翻页。播放到结束页后执行此项的“完成后动作”。",
@@ -192,7 +197,12 @@ public sealed class DocumentSettingsDialog : Form
         if (_openMode != null) s.OpenMode = (OfficeOpenMode)_openMode.SelectedIndex;
         if (_allowEdit != null) s.AllowEdit = _allowEdit.Checked;
         if (_scroll != null) s.InitialScrollPercent = (double)_scroll.Value;
-        if (_presentationMode != null) s.PresentationMode = (PresentationMode)_presentationMode.SelectedIndex;
+        if (_presentationMode != null) s.PresentationMode = _presentationMode.SelectedIndex switch
+        {
+            1 => PresentationMode.Static,
+            2 => PresentationMode.Passthrough,
+            _ => PresentationMode.Auto,
+        };
         if (_loop != null) s.Loop = _loop.Checked;
         if (_keepTransitions != null) s.KeepOriginalTransitions = _keepTransitions.Checked;
         // DEV-04: null controls (spreadsheet / unknown format) mean the rows were not
@@ -222,7 +232,6 @@ public sealed class DocumentSettingsDialog : Form
             } + (s.AllowEdit ? "" : " · 只读") + (s.LiveSync ? "" : " · 手动更新大屏"),
             DocumentFormat.Presentation => s.PresentationMode switch
             {
-                PresentationMode.Native => "原生放映",
                 PresentationMode.Static => "静态幻灯片",
                 PresentationMode.Passthrough => "本地直通",
                 _ => "自动选择放映方式",
