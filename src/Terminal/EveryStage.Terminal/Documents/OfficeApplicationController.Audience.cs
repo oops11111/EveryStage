@@ -154,12 +154,20 @@ internal sealed partial class OfficeApplicationController
     {
         if (program.Width <= 0 || program.Height <= 0) return IntPtr.Zero;
         var candidates = windows.Where(w => w.Handle != IntPtr.Zero && w.Handle != editor
-            && !before.Contains(w.Handle) && w.Bounds == program && w.ClassName != "#32770" && !IsPresenter(w));
+            && !before.Contains(w.Handle) && w.Bounds == program && w.ClassName != "#32770" && !IsPresenter(w)).ToArray();
         return UniqueWindow(candidates.Where(w =>
             w.ClassName.Equals("screenClass", StringComparison.OrdinalIgnoreCase)
             || w.ClassName.Contains("WppSlideShow", StringComparison.OrdinalIgnoreCase)
             || w.Handle == activated && (geometryMatches || w.Title.Contains("幻灯片放映")
-                || w.Title.Contains("Slide Show", StringComparison.OrdinalIgnoreCase)))
+                || w.Title.Contains("Slide Show", StringComparison.OrdinalIgnoreCase))
+            // WPS 12.8 hosts the show in a Qt window and Activate() may never
+            // foreground it: the 2026-12-16 field log shows 3 of 5 starts
+            // falling back to static with exactly this shape. A lone new Qt
+            // window exactly covering Program while the COM view geometry
+            // matches Program is the show surface. Position alone
+            // (geometryMatches false) or a second candidate still rejects.
+            || geometryMatches && candidates.Length == 1
+                && w.ClassName.Equals("Qt5QWindowIcon", StringComparison.OrdinalIgnoreCase))
             .Select(w => w.Handle));
     }
 

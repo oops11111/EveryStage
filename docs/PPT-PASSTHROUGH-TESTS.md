@@ -65,15 +65,17 @@ try {
 3. 检查同一时段的 `%ProgramData%\EveryStage\logs\documents\documents-YYYYMMDD.log`。成功启动记录 `show_started` 及窗口来源。另看 `presenter_activated` 或 `presenter_not_activated`。出现 `show_window_unresolved` 时保留这条记录、`passthrough_fallback_static` 和之前的 `opened`。可遮掉文件路径。日志不能替代对大屏内容的检查。
 4. 再测两个目录下的同名文稿、同分辨率双屏、混合缩放、窗口延迟创建。任一时刻备注、控制窗口或其他文稿出现在观众屏都算失败。结束后恢复测试前的设置。
 
-实现先查放映返回对象，再查 WPS 的[当前文稿放映窗口](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/wpp/Presentation/member/SlideShowWindow)和[放映窗口集合](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/wpp/SlideShowWindow/obj)。集合需完整路径唯一匹配。未获得有效句柄时，补充检查已在指定扩展屏上的新窗口，要求放映状态可读、窗口特征符合、候选唯一且连续两次匹配。不能仅凭窗口大小选择。
+实现先查放映返回对象，再查 WPS 的[当前文稿放映窗口](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/wpp/Presentation/member/SlideShowWindow)和[放映窗口集合](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/wpp/SlideShowWindow/obj)。集合需完整路径唯一匹配。未获得有效句柄时，补充检查已在指定扩展屏上的新窗口，要求放映状态可读、窗口特征符合、候选唯一且连续两次匹配。不能仅凭窗口大小选择；WPS 12.8 的 Qt 放映窗（`Qt5QWindowIcon`）在候选唯一且 COM 放映几何与扩展屏一致时可确认，几何不一致或候选不唯一仍拒绝。
 
-本地 `passthrough` 套件覆盖替身对象、进程路径匹配、窗口筛选、预热互斥和暂忙重试。另用左侧扩展屏坐标 `(-2560, 0, 2560, 1440)` 模拟 Qt 窗口延迟激活，验证只凭位置不能认定观众窗口、超时后的前台切换不能作为激活证据。真实 WPS 窗口创建、激活与大屏画面均需另行验收。
+本地 `passthrough` 套件覆盖替身对象、进程路径匹配、窗口筛选、预热互斥和暂忙重试。另用左侧扩展屏坐标 `(-2560, 0, 2560, 1440)` 模拟 Qt 窗口延迟激活，验证只凭位置不能认定观众窗口、唯一 Qt 窗口加 COM 几何一致可确认、超时后的前台切换不能作为激活证据。真实 WPS 窗口创建、激活与大屏画面均需另行验收。
 
 ### WPS 演讲者视图单独验收
 
 2026-12-15 的故障机日志 `documents-2.log` 记录了 WPS 12.1.0.29670 的 3 次直通启动、8 次 `accepted=True`、4 次 `presenter_not_activated`，未记录 `presenter_activated`。旧日志缺少候选窗口和前台状态，无法区分未创建、识别失败或前台激活被拒绝。17:45:12 另有一次扩展屏位置匹配但激活未匹配，随后降级静态播放。
 
 本地兼容版 `0.9.1+eb3a8c8.local-wps-presenter-v2.f625e2f0a82b13a161` 采用工作区源码构建。Release 零警告、零错误，核心 41 项通过，`passthrough` 连续 5 轮通过，`file-settings`、`activity` 和 `document-bounds` 均通过。没有在本机启动 WPS 或投放内容。以下实机步骤待验证。
+
+2026-12-16 最新头构建、兼容模式开启的实机日志（WPS 12.8.2.18913，扩展屏在左 `(-2560, 0, 2560, 1440)`）：兼容模式轮次 `visiblePresenterDocument=True`，仍 `presenter_not_activated status=NotFound windows=0`，`liveCommand` 恒为 `no-menu`，WPS 未创建演讲者窗口。同日志 5 次直通启动有 3 次观众窗口未确认而降级静态，均为唯一 `Qt5QWindowIcon` 窗口精确覆盖扩展屏、COM 几何一致、激活观察未命中；其后已按上节规则放宽确认，并给 `no-menu` 与 `presenter_not_activated` 增加探测诊断。WPS 自身「显示演讲者视图/放映到」设置是否开启仍待手动核对。
 
 本项只在允许切换大屏的隔离双屏环境下执行。直通画面、演讲者视图分别记录结果。测试前记录原设置，测试后恢复。
 
@@ -89,9 +91,9 @@ try {
 | `presenterRequested=True` 或 `accepted=True` | [ShowPresenterView](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/wpp/SlideShowSettings/member/ShowPresenterView) 设置已读回。不能据此判断窗口已经出现。 |
 | `manual=False` / `manual=True` | 本次调用由自动流程或手动点击发起。 |
 | `liveCommand=executed` | 尝试执行了一次当前放映中匹配的 [WPS 内置按钮命令](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/kso/CommandBarButton/obj)。仍需确认窗口。 |
-| `no-menu` / `unavailable-…` | 当前版本未找到匹配的菜单项，或接口调用不可用。没有发送快捷键或重启放映。 |
+| `no-menu` / `unavailable-…` | 当前版本未找到匹配的菜单项，或接口调用不可用。`no-menu` 后附 CommandBars 探测结果（条数、各菜单名缺失或控件文案），用于区分接口缺失与文案未知。没有发送快捷键或重启放映。 |
 | `other-show` / `ambiguous` / `disabled-or-on` | 无法唯一匹配当前放映或指令，或者按钮已开启、不可用，未执行菜单动作。 |
-| `status=NotFound` / `Ambiguous` | 没找到可激活的窗口，或者窗口归属、位置存在歧义。 |
+| `status=NotFound` / `Ambiguous` | 没找到可激活的窗口，或者窗口归属、位置存在歧义。诊断附过滤前套件窗口清单（进程、类名、位置、可见状态），用于区分未创建与被过滤。 |
 | `status=UnsafeDisplay` / `FocusDenied` | 无法安全区分两块屏幕或观众窗口已失效，或者窗口已找到但没有成功切到前台。 |
 | `presenter_activated` | 找到候选窗口且它处于前台。最后仍要人工核对备注与观众画面。 |
 

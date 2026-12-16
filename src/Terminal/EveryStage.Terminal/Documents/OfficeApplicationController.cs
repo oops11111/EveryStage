@@ -492,6 +492,8 @@ internal sealed partial class OfficeApplicationController
         _presenterWindow = IntPtr.Zero;
         _presenterProcesses = [];
         _showProcess = 0;
+        PresenterStatus = PresenterResult.NotFound;
+        PresenterDiagnostics = "";
         _windowsBeforeShow = ProcessWindows();
         _editorWindow = ReadWindowHandle((object?)_app);
         var operatorWindow = NativeMethods.GetForegroundWindow();
@@ -611,7 +613,8 @@ internal sealed partial class OfficeApplicationController
         {
             PresenterStatus = windows.Any(IsPresenter) ? PresenterResult.Ambiguous : PresenterResult.NotFound;
             PresenterDiagnostics = $"operator={operatorArea} program={program} windows={windows.Length} "
-                + string.Join(", ", windows.Take(8).Select(w => $"{w.ClassName}{w.Bounds} named={IsPresenter(w)}"));
+                + string.Join(", ", windows.Take(8).Select(w => $"{w.ClassName}{w.Bounds} named={IsPresenter(w)}"))
+                + " " + DescribeSuiteWindows(audience);
             return false;
         }
         _presenterWindow = presenter;

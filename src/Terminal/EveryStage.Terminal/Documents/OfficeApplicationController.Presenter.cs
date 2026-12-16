@@ -71,6 +71,26 @@ internal sealed partial class OfficeApplicationController
         }
     }
 
+    // Pre-filter dump for the log: what top-level windows the suite processes
+    // actually own when no presenter candidate survives, so a field log can
+    // distinguish "never created" from "created but filtered out". Class,
+    // bounds and state only; never titles or document content.
+    private string DescribeSuiteWindows(IntPtr audience)
+    {
+        var pids = _presenterProcesses.Append(_showProcess).Append(_applicationProcess)
+            .Where(p => p != 0).Distinct().ToArray();
+        var parts = new List<string>();
+        foreach (uint pid in pids)
+        foreach (var h in NativeMethods.TopLevelWindowsOf((int)pid, includeHidden: true))
+        {
+            if (h == audience || parts.Count >= 12) continue;
+            var window = DescribeWindow(h);
+            parts.Add($"pid={pid} {window.ClassName}{window.Bounds} vis={NativeMethods.IsWindowVisible(h)}"
+                + $" iconic={NativeMethods.IsIconic(h)} named={IsPresenter(window)}");
+        }
+        return $"pids=[{string.Join(",", pids)}] suiteWindows=[{string.Join("; ", parts)}]";
+    }
+
     internal static bool CanConsiderPresenter(PresenterCandidate window, bool related, bool visible,
         bool iconic, bool known, bool existed)
     {
@@ -102,37 +122,53 @@ internal sealed partial class OfficeApplicationController
         {
             if (!OwnsOnlyShow()) return "other-show";
             dynamic bars = app.CommandBars;
+            // Field diagnostics: a bare "no-menu" cannot distinguish a missing
+            // CommandBars surface from a caption this build does not know.
+            var probe = new List<string>();
+            try { probe.Add($"bars={(int)bars.Count}"); } catch (Exception) { probe.Add("bars=unavailable"); }
             foreach (string name in new[] { "Slide Show", "Slide Show Popup", "SlideShow", "幻灯片放映", "放映" })
             {
                 if (!current()) return "inactive";
                 object? candidate;
-                try { candidate = bars.Item(name); } catch (Exception) { continue; }
-                if (candidate == null) continue;
+                try { candidate = bars.Item(name); } catch (Exception) { probe.Add($"{name}:missing"); continue; }
+                if (candidate == null) { probe.Add($"{name}:missing"); continue; }
                 dynamic menu = candidate;
-                if (!(bool)menu.BuiltIn || (int)menu.Type != 2) continue; // msoBarTypePopup
+                if (!(bool)menu.BuiltIn || (int)menu.Type != 2) // msoBarTypePopup
+                {
+                    probe.Add($"{name}:builtIn={(bool)menu.BuiltIn} type={(int)menu.Type}");
+                    continue;
+                }
                 dynamic controls = menu.Controls;
                 int count = controls.Count;
                 if (count > 100) return "unsupported-menu";
                 object? match = null;
+                var captions = new List<string>();
                 for (int index = 1; index <= count && current(); index++)
                 {
                     dynamic button = controls.Item(index);
-                    if ((int)button.Type != 1 || !(bool)button.BuiltIn) continue;
+                    if ((int)button.Type != 1) continue;
                     string caption = ((string)button.Caption).Split('\t')[0].Replace("&", "").Trim();
                     if (caption.EndsWith("(W)", StringComparison.OrdinalIgnoreCase)) caption = caption[..^3].TrimEnd();
+                    if (captions.Count < 12 && caption.Length > 0) captions.Add(caption);
+                    if (!(bool)button.BuiltIn) continue;
                     if (caption is not ("演讲者视图" or "显示演讲者视图" or "演示者视图" or "显示演示者视图"
+                        or "演讲者模式" or "显示演讲者模式" or "演示者模式" or "显示演示者模式"
                         or "Show Presenter View" or "Presenter View")) continue;
                     if (match != null) return "ambiguous";
                     match = button;
                 }
-                if (match == null) continue;
+                if (match == null)
+                {
+                    probe.Add($"{name}:controls={count} captions=[{string.Join("/", captions)}]");
+                    continue;
+                }
                 dynamic action = match;
                 if (!(bool)action.Enabled || (int)action.State != 0) return "disabled-or-on";
                 if (!OwnsOnlyShow() || !current()) return "inactive";
                 action.Execute();
                 return "executed";
             }
-            return "no-menu";
+            return $"no-menu {string.Join(" ", probe)}";
         }
         catch (Exception ex) { return $"unavailable-0x{ex.HResult:X8}"; }
     }

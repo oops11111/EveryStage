@@ -124,15 +124,21 @@ internal static class PassthroughTests
         var left = new Rectangle(-2560, 0, 2560, 1440);
         var qt = new Candidate(42, left, "", "Qt5QWindowIcon");
         var activation = OfficeApplicationController.ObserveShowActivation(0, 0, [qt], 0);
-        Check(OfficeApplicationController.SelectAudienceOnProgram([qt], left, [], 0, activation, true) == 0,
-            "Generic Qt audience selected by geometry alone");
+        // 2026-12-16 field log: WPS 12.8 Qt show window, exact Program bounds
+        // and matching COM geometry, but Activate() never foregrounded it and
+        // 3 of 5 starts fell back to static. Unique + geometry accepts;
+        // position alone or a second candidate still rejects.
+        Check(OfficeApplicationController.SelectAudienceOnProgram([qt], left, [], 0, activation, true) == 42
+            && OfficeApplicationController.SelectAudienceOnProgram([qt], left, [], 0, activation, false) == 0
+            && OfficeApplicationController.SelectAudienceOnProgram([qt, qt with { Handle = 43 }], left, [], 0, activation, true) == 0,
+            "WPS Qt audience needs a unique window and matching COM geometry");
         activation = OfficeApplicationController.ObserveShowActivation(activation, 42, [qt], 300);
         Check(OfficeApplicationController.SelectAudienceOnProgram([qt], left, [], 0, activation, true) == 42
             && OfficeApplicationController.ObserveShowActivation(activation, 0, [qt], 500) == 42
             && OfficeApplicationController.ObserveShowActivation(0, 42, [qt], 1600) == 0
             && OfficeApplicationController.ObserveShowActivation(0, 42, [qt with { Title = "演讲者视图" }], 200) == 0,
             "Delayed Qt activation was missed or an unrelated foreground window was accepted");
-        Console.WriteLine("PASS: delayed WPS Qt foreground on left 2560x1440 display");
+        Console.WriteLine("PASS: WPS Qt audience confirmed by COM geometry or delayed foreground on left 2560x1440 display");
         IntPtr Select(bool geometry, params Candidate[] windows) =>
             OfficeApplicationController.SelectAudienceOnProgram(windows, program, [11], 12, 10, geometry);
         Check(OfficeApplicationController.MatchesProgram(new RectangleF(1440, 0, 1440, 810), program)
@@ -159,11 +165,16 @@ internal static class PassthroughTests
         string Run(PresenterAppStub target) =>
             OfficeApplicationController.TryShowPresenterCommand(target, deck.FullName, () => true);
         Check(Run(app) == "executed" && toggle.Executed == 1, "Presenter command was not invoked");
+        var modeToggle = new PresenterButtonStub("演讲者模式");
+        Check(Run(app with { CommandBars = new PresenterMenuStub(start, modeToggle) }) == "executed"
+            && modeToggle.Executed == 1, "Presenter mode caption missed");
         toggle.State = -1;
         Check(Run(app) == "disabled-or-on", "Toggled off the active presenter");
         toggle.State = 0;
         toggle.BuiltIn = false;
-        Check(Run(app) == "no-menu", "Executed a custom command");
+        string noMenu = Run(app);
+        Check(noMenu.StartsWith("no-menu") && noMenu.Contains("显示演讲者视图"),
+            "Executed a custom command or lost the menu diagnostics");
         toggle.BuiltIn = true;
         Check(Run(app with { CommandBars = new PresenterMenuStub(toggle, toggle) }) == "ambiguous",
             "Ambiguous presenter commands executed");

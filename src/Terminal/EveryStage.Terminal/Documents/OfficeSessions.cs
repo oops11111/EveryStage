@@ -592,8 +592,12 @@ public sealed class SlideShowSession : OfficeSession
         {
             var audience = _showWindow;
             long deadline = Environment.TickCount64 + 3000;
+            // Ambiguous/FocusDenied must not suppress the menu command: it is
+            // the only action that can create the window, and its button-state
+            // check already refuses to toggle an active presenter off.
+            // UnsafeDisplay stays blocked; the screens cannot be told apart.
             bool Current() => Environment.TickCount64 < deadline && audience == _showWindow && CanActivatePresenter
-                && Controller.PresenterStatus == PresenterResult.NotFound;
+                && Controller.PresenterStatus is not (PresenterResult.Active or PresenterResult.UnsafeDisplay);
             string result = await Dispatcher.InvokeAsync(() => Controller.RequestPresenterView(Current, tryMenu),
                 TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             LogEvent("presenter_requested", $"manual={manual} {result}");
