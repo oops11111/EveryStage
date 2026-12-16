@@ -68,7 +68,11 @@ internal static class PassthroughTests
             };
             Check(PlaybackEngine.ShouldPrewarmDocuments(settings) == (master && documents), "Document preheat gate");
             Check(PlaybackEngine.ShouldPrewarmNextShow(settings) == (master && next), "Next-show preheat gate");
-            Check(!PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.Wps), "WPS visible mode must be opt-in");
+            Check(PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.Wps) == master,
+                "WPS presenter recipe must default on");
+            settings.WpsPresenterCompatibility = false;
+            Check(!PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.Wps),
+                "WPS presenter recipe opt-out ignored");
             settings.WpsPresenterCompatibility = true;
             Check(PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.Wps) == master
                 && !PlaybackEngine.UseWpsPresenterWindow(settings, OfficeSuite.MicrosoftOffice),

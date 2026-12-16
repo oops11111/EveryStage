@@ -1114,8 +1114,9 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
 {
     var defaults = new AppSettings();
     if (defaults.PassthroughEnabled || defaults.PassthroughSuite != PassthroughSuitePreference.Auto
-        || !defaults.PassthroughPreheatDocuments || !defaults.PassthroughPreheatNextShow || !defaults.GlobalFadeToBlackEnabled)
-        return (false, "Passthrough defaults are wrong: off, suite auto, both preheats on, FTB global on.");
+        || !defaults.PassthroughPreheatDocuments || !defaults.PassthroughPreheatNextShow || !defaults.GlobalFadeToBlackEnabled
+        || !defaults.WpsPresenterCompatibility)
+        return (false, "Passthrough defaults are wrong: off, suite auto, both preheats on, FTB global on, WPS presenter recipe on.");
     string directory = Path.Combine(Path.GetTempPath(), "EveryStage-PassthroughSettingsTests", Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(directory);
     string path = Path.Combine(directory, "settings.json");
@@ -1124,7 +1125,8 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
         File.WriteAllText(path, "{\"PassthroughEnabled\":true,\"PassthroughSuite\":1,\"PassthroughPreheatDocuments\":false,\"PassthroughPreheatNextShow\":false,\"GlobalFadeToBlackEnabled\":false}");
         var loaded = new SettingsStore(path).Current;
         if (!loaded.PassthroughEnabled || loaded.PassthroughSuite != PassthroughSuitePreference.Wps
-            || loaded.PassthroughPreheatDocuments || loaded.PassthroughPreheatNextShow || loaded.GlobalFadeToBlackEnabled)
+            || loaded.PassthroughPreheatDocuments || loaded.PassthroughPreheatNextShow || loaded.GlobalFadeToBlackEnabled
+            || !loaded.WpsPresenterCompatibility)
             return (false, "Passthrough settings did not survive a JSON save/load round trip.");
         return (true, null);
     }

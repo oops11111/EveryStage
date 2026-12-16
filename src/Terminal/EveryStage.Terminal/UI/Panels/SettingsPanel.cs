@@ -326,7 +326,7 @@ public sealed class SettingsPanel : UserControl
         var passthrough = Section("PPT 直通模式", "下次播放生效", UiForegroundRole.Accent);
         passthrough.AddRow("启用直通模式", "启用后，本地直通和自动识别到动画、转场或媒体的文稿由 WPS 或 PowerPoint 直接在扩展屏放映。关闭后统一使用静态幻灯片。", null, null, _passthroughEnabled);
         passthrough.AddRow("直通套件首选", "直通以演讲者视图为中心：优先用所选套件打开并放映；所选套件不可用时用另一套件", null, null, _passthroughSuite);
-        passthrough.AddRow("WPS 演讲者兼容模式", "直通正常但演讲者视图未出现时可试用。跳过 WPS 预热，上屏时以可见的 WPS 窗口打开文稿，可能短暂显示编辑界面。请先在非现场环境测试。", null, null, _wpsPresenterCompatibility);
+        passthrough.AddRow("WPS 演讲者兼容模式", "默认开启：WPS 演讲者视图靠它拉起。跳过 WPS 预热，上屏时以可见的 WPS 窗口打开文稿，可能短暂显示编辑界面。关闭后直通仍可用，但没有演讲者视图。", null, null, _wpsPresenterCompatibility);
         passthrough.AddRow("预热：打开全部文档", "活动切换后，后台打开本活动里所有直通条目的文档（只打开、不放映），Take 时直接起映；打开失败不影响播出，Take 时现开", null, null, _passthroughPreheatDocuments);
         passthrough.AddRow("预热：下一份文稿", "顺序播放时优先打开下一份直通文稿。上屏时才启动放映，避免提前播放声音或自动翻页", null, null, _passthroughPreheatNextShow);
         passthrough.AddNote("直通失败时改用静态幻灯片。上屏后点「演讲者视图」可重新唤起套件窗口。直通时黑场只遮盖画面，声音继续播放。");

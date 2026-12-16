@@ -163,9 +163,11 @@ public sealed class AppSettings
     /// not installed.</summary>
     public PassthroughSuitePreference PassthroughSuite { get; set; } = PassthroughSuitePreference.Auto;
 
-    /// <summary>Open a visible read-only WPS document only at Take for suites
-    /// that do not create their presenter UI from a hidden automation document.</summary>
-    public bool WpsPresenterCompatibility { get; set; }
+    /// <summary>WPS presenter recipe: visible application, writable document with a
+    /// window opened only at Take, ShowPresenterView set to boolean true. Field-verified
+    /// 2026-12-16 (WPS 12.8): without it WPS never creates the presenter window, even
+    /// with its own presenter mode checked. On by default; a saved value always wins.</summary>
+    public bool WpsPresenterCompatibility { get; set; } = true;
 
     /// <summary>Preheat: open every passthrough presentation in the activity in the background
     /// (document-level, all of them). A failed file never blocks the others or playback.</summary>
