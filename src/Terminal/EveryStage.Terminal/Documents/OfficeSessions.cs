@@ -421,8 +421,9 @@ public sealed class SlideShowSession : OfficeSession
 
     private protected override void OpenCore(DocumentPlaybackSettings settings)
     {
-        Controller.OpenPresentation(SourcePath, withWindow: VisiblePresenterDocument, readOnly: VisiblePresenterDocument);
-        if (VisiblePresenterDocument) LogEvent("wps_presenter_document", "visible=true readOnly=true");
+        Controller.OpenPresentation(SourcePath, withWindow: VisiblePresenterDocument,
+            presenterRecipe: VisiblePresenterDocument);
+        if (VisiblePresenterDocument) LogEvent("wps_presenter_document", "visible=true readOnly=false appVisible=true");
         SlideCount = Controller.SlideCount;
         if (SlideCount <= 0) throw new OfficeOperationException(OfficeStage.OpenFile, SuiteName, Version, "演示文稿没有幻灯片。");
     }
@@ -757,12 +758,13 @@ public sealed class SlideShowSession : OfficeSession
 
     private bool _editorOpened;
 
-    // The visible presenter document is opened read-only (OpenCore passes
-    // readOnly: VisiblePresenterDocument) and its frame is hidden while the show
-    // runs, so it cannot carry operator edits — but WPS still flips Saved just
-    // for running the show. Counting it here made every exit with WPS presenter
-    // compatibility on stop at a save prompt for a document that cannot be
-    // saved. Only the real editor (EnterEditAsync, reopened writable) counts.
+    // The visible presenter document exists only to let WPS create its
+    // presenter window: it opens at Take, its frame is hidden while the show
+    // runs and again when the show ends, so it is not an editing surface —
+    // but WPS still flips Saved just for running the show. Counting it here
+    // made every exit with WPS presenter compatibility on stop at a save
+    // prompt. Only the real editor (EnterEditAsync) counts; closing the
+    // presenter document discards the in-memory transition stripping.
     private protected override bool MayHaveEdits => _editorOpened;
 
     /// <summary>Whether the editor has unsaved changes (ask before reloading).</summary>

@@ -168,6 +168,11 @@ internal sealed partial class OfficeApplicationController
     private dynamic? _document;
     private dynamic? _showWindow;
     private bool _openedWithWindow;
+    // WPS presenter compatibility recipe: visible application, writable
+    // document with a window. Field evidence 2026-12-16: with the application
+    // invisible and the document read-only, WPS never created the presenter
+    // window even with its own presenter mode checked.
+    private bool _presenterRecipe;
     private string? _path;
 
     public OfficeApplicationController(OfficeSuite suite, OfficeAppKind kind)
@@ -417,16 +422,21 @@ internal sealed partial class OfficeApplicationController
 
     // ── Presentation ─────────────────────────────────────────────────────────────────────────────
 
-    public void OpenPresentation(string path, bool withWindow, bool readOnly = false)
+    public void OpenPresentation(string path, bool withWindow, bool readOnly = false, bool presenterRecipe = false)
     {
         _path = path;
+        _presenterRecipe = presenterRecipe;
         try
         {
             if (_startedProcess != null) try { _app!.DisplayAlerts = 1; } catch (Exception) { } // ppAlertsNone
+            // The documented external-call recipe makes the application visible
+            // before opening; a COM-created instance defaults to invisible and
+            // WPS then never creates the presenter window.
+            if (presenterRecipe) try { _app!.Visible = true; } catch (Exception) { }
             // Arguments: FileName, ReadOnly, Untitled, WithWindow (msoTrue = -1, msoFalse = 0).
             _document = _app!.Presentations.Open(path, readOnly ? -1 : 0, 0, withWindow ? -1 : 0);
             _openedWithWindow = withWindow;
-            if (withWindow && readOnly && Suite == OfficeSuite.Wps)
+            if (withWindow && Suite == OfficeSuite.Wps)
             {
                 // Activate this document only. WPS can ignore the presenter flag
                 // when the automation document has no view or a different tab is active.
@@ -505,6 +515,9 @@ internal sealed partial class OfficeApplicationController
             int first = Math.Clamp(startSlide, 1, count);
             try { settings.RangeType = 2; settings.StartingSlide = first; settings.EndingSlide = Math.Clamp(endSlide ?? count, first, count); } catch (Exception) { } // ppShowSlideRange
             try { settings.LoopUntilStopped = loop ? -1 : 0; } catch (Exception) { }
+            // A parked recipe session hid the application when its last show
+            // ended; the presenter window only appears for a visible one.
+            if (_presenterRecipe) try { _app!.Visible = true; } catch (Exception) { }
             // Apply this last to the same settings instance used by Run.
             PresenterRequested = TryEnablePresenterView((object)settings);
             _showWindow = settings.Run();
@@ -569,9 +582,12 @@ internal sealed partial class OfficeApplicationController
         try
         {
             dynamic settings = slideShowSettings;
-            try { settings.ShowPresenterView = -1; } catch (Exception) { }
+            // Boolean true first: that is the documented WPS recipe value, and
+            // WPS reads back -1 for the tri-state form without honouring it.
+            // PowerPoint converts true to msoTrue (-1) on assignment.
+            try { settings.ShowPresenterView = true; } catch (Exception) { }
             if (TryInt(() => settings.ShowPresenterView) is -1 or 1) return true;
-            settings.ShowPresenterView = true;
+            try { settings.ShowPresenterView = -1; } catch (Exception) { }
             return TryInt(() => settings.ShowPresenterView) is -1 or 1;
         }
         catch (Exception) { return false; }
@@ -718,6 +734,9 @@ internal sealed partial class OfficeApplicationController
         if (_showWindow == null) return;
         try { _showWindow.View.Exit(); } catch (Exception) { }
         _showWindow = null;
+        // The recipe made the application visible for the show; do not leave
+        // its editor frame on the operator screen between shows.
+        if (_presenterRecipe) try { _app!.Visible = false; } catch (Exception) { }
         // A presentation opened without a window is closed together with its show.
         if (!_openedWithWindow && _document != null)
         {
