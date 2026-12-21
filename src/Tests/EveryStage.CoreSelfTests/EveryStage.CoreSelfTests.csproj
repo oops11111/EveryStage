@@ -28,6 +28,7 @@
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Data\Activity.cs" Link="Terminal\Activity.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Data\MediaFile.cs" Link="Terminal\MediaFile.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Data\ProgramSize.cs" Link="Terminal\ProgramSize.cs" />
+    <Compile Include="..\..\Terminal\EveryStage.Terminal\Data\PdfPresenter.cs" Link="Terminal\PdfPresenter.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Data\DocumentPlaybackSettings.cs" Link="Terminal\DocumentPlaybackSettings.cs" />
     <Compile Include="..\..\Terminal\EveryStage.Terminal\Documents\PdfViewport.cs" Link="Terminal\PdfViewport.cs" />
     <Compile Include="..\..\Shared\EveryStage.Rendering\Audio\PcmDownmix.cs" Link="Rendering\PcmDownmix.cs" />

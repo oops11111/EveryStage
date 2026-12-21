@@ -39,6 +39,7 @@ await RunAsync("Output state machine", () => Task.FromResult(TestOutputStateMach
 await RunAsync("Media queue navigation", () => Task.FromResult(TestMediaQueue()));
 await RunAsync("Settings migration", () => Task.FromResult(TestSettingsMigration()));
 await RunAsync("Program size: file override wins, follows global, percent clamped, clone/JSON round trip", () => Task.FromResult(TestProgramSize()));
+await RunAsync("PDF presenter: availability gate, page clamp, next page", () => Task.FromResult(TestPdfPresenter()));
 await RunAsync("Video FTB brightness mapping", () => Task.FromResult(TestVideoDimming()));
 await RunAsync("Pre-show check: missing, unsupported and spreadsheet files are found; good files pass", () =>
 {
@@ -1195,6 +1196,30 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
         "{\"SourcePath\":\"h.mp4\",\"Kind\":\"Video\"}", options);
     if (legacy == null || legacy.ScaleModeOverride != null || legacy.ScalePercentOverride != null)
         return (false, "Legacy JSON without size fields must load as follow-global.");
+    return (true, null);
+}
+
+(bool, string?) TestPdfPresenter()
+{
+    // Entry gate: only a PDF-pages document actually on air opens the presenter.
+    if (!PdfPresenter.Available(programOnAir: true, pdfPagesOnAir: true))
+        return (false, "PDF on air must offer the presenter.");
+    if (PdfPresenter.Available(programOnAir: false, pdfPagesOnAir: true)
+        || PdfPresenter.Available(programOnAir: true, pdfPagesOnAir: false)
+        || PdfPresenter.Available(programOnAir: false, pdfPagesOnAir: false))
+        return (false, "Presenter must stay closed off air or for non-PDF-pages documents.");
+
+    // Page clamp: inside range untouched, outside pinned, empty document still page 1.
+    if (PdfPresenter.ClampPage(3, 10) != 3 || PdfPresenter.ClampPage(0, 10) != 1
+        || PdfPresenter.ClampPage(11, 10) != 10 || PdfPresenter.ClampPage(5, 0) != 1
+        || PdfPresenter.ClampPage(1, 1) != 1)
+        return (false, "Presenter page clamp is wrong.");
+
+    // Next page: present until the last page, then none (single-page PDF included).
+    if (PdfPresenter.NextPage(1, 10) != 2 || PdfPresenter.NextPage(9, 10) != 10
+        || PdfPresenter.NextPage(10, 10) != null || PdfPresenter.NextPage(1, 1) != null
+        || PdfPresenter.NextPage(0, 10) != null)
+        return (false, "Presenter next-page calculation is wrong.");
     return (true, null);
 }
 

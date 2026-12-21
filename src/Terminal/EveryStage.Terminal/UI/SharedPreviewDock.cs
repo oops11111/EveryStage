@@ -98,6 +98,10 @@ internal sealed class SharedPreviewDock : Panel
     private int _documentBarWindow;
     private PlaybackEngine? _documentBarPreview;
     private SlideShowSession? _presenterShow;
+    private PdfPresenterWindow? _pdfPresenter;
+    private Rectangle? _pdfPresenterBounds; // remembered for the session; no window-state store exists yet
+    private bool _pdfPresenterMaximized;
+    private bool _presenterTipForPdf;
     private int _reportedDowngrade;
     private long _presenterDeadline;
     private long _presenterCommandAt;
@@ -224,7 +228,7 @@ internal sealed class SharedPreviewDock : Panel
 
         var presenterMenu = new ContextMenuStrip();
         var presenterItem = presenterMenu.Items.Add("打开演讲者视图", null, (_, _) => OpenPresenterView(manual: true));
-        presenterMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null;
+        presenterMenu.Opening += (_, _) => presenterItem.Enabled = CurrentShow != null || PdfPresenterAvailable;
         _presenterButton.ContextMenuStrip = presenterMenu;
 
         Controls.AddRange(new Control[] { _volumeLabel, _masterVolume, _volumePercent, _presenterButton, _collapseButton, _deviceCard.Card });
@@ -578,9 +582,67 @@ internal sealed class SharedPreviewDock : Panel
         _program is { IsPassthroughHandoff: true, OfficeSession: SlideShowSession { CanActivatePresenter: true } show }
             ? show : null;
 
+    /// <summary>A PDF (or Word 只读预览） is on air: the in-app presenter window can open.
+    /// Passthrough keeps the WPS/PowerPoint presenter; the two never compete because a
+    /// passthrough show is not a PDF-pages document.</summary>
+    private bool PdfPresenterAvailable => PdfPresenter.Available(
+        _program?.State is PlaybackChannelState.Playing or PlaybackChannelState.Paused,
+        _program?.DocumentMode is DocumentPlaybackMode.Pdf or DocumentPlaybackMode.ReadOnlyPages);
+
+    private PdfPresenterState? CurrentPdfPresenterState()
+    {
+        if (!PdfPresenterAvailable || _documentSync is not { } sync) return null;
+        // Same target as the document control bar: Preview's view when it shows the same
+        // document (so a frozen big screen leaves this window on the preview page), else
+        // Program's own view.
+        var target = sync.Target;
+        if (target?.PdfView is not { } view || target.Document is not { } doc) return null;
+        if (!string.Equals(doc.File.SourcePath, _program?.Document?.File.SourcePath, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return new PdfPresenterState(view, doc.File.SourcePath, _program?.DocumentFrozen == true);
+    }
+
+    private void OpenPdfPresenter()
+    {
+        if (_pdfPresenter is { IsDisposed: false } existing)
+        {
+            if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+            existing.Activate();
+            existing.BringToFront();
+            return;
+        }
+        var window = new PdfPresenterWindow(CurrentPdfPresenterState, direction =>
+        {
+            // Identical to the document control bar's 上一页/下一页： drive the sync target's
+            // view; live-sync/freeze decide what the big screen does with the turn.
+            var view = _documentSync?.Target?.PdfView;
+            if (direction > 0) view?.NextPage(); else view?.PreviousPage();
+        });
+        if (_pdfPresenterBounds is { } bounds)
+        {
+            window.StartPosition = FormStartPosition.Manual;
+            window.Bounds = bounds;
+        }
+        if (_pdfPresenterMaximized) window.WindowState = FormWindowState.Maximized;
+        window.FormClosed += (_, _) =>
+        {
+            _pdfPresenterMaximized = window.WindowState == FormWindowState.Maximized;
+            _pdfPresenterBounds = window.WindowState == FormWindowState.Normal ? window.Bounds : window.RestoreBounds;
+            if (ReferenceEquals(_pdfPresenter, window)) _pdfPresenter = null;
+            window.Dispose();
+        };
+        _pdfPresenter = window;
+        window.Show(FindForm());
+        window.Activate();
+    }
+
     private void OpenPresenterView(bool manual = false)
     {
-        if (CurrentShow is not { } show) return;
+        if (CurrentShow is not { } show)
+        {
+            if (manual && PdfPresenterAvailable) OpenPdfPresenter();
+            return;
+        }
         _presenterShow = show;
         long now = Environment.TickCount64;
         _presenterDeadline = now + 8000;
@@ -657,7 +719,18 @@ internal sealed class SharedPreviewDock : Panel
         // plays again. The failure text itself lives in the title bar now (MainWindow).
         if (!programLive || _program?.State is PlaybackChannelState.Playing or PlaybackChannelState.Paused)
             _programFailed = false;
-        _presenterButton.Enabled = show != null;
+        bool pdfPresenter = PdfPresenterAvailable;
+        _presenterButton.Enabled = show != null || pdfPresenter;
+        if (pdfPresenter != _presenterTipForPdf)
+        {
+            _presenterTipForPdf = pdfPresenter;
+            _toolTip.SetToolTip(_presenterButton, pdfPresenter
+                ? "打开 PDF 演讲者视图（当前页、下一页、计时）"
+                : "打开 WPS 或 PowerPoint 演讲者视图（需本地直通上屏）");
+        }
+        // The document left the air (stopped, or switched to Word live editing / video / a
+        // show): the PDF presenter has nothing to present, so it closes itself.
+        if (!pdfPresenter && _pdfPresenter is { IsDisposed: false } stale) stale.Close();
 
         foreach (var window in _windows) window.Refresh(palette, _program, programLive, source, window.Index == _activeWindow);
 

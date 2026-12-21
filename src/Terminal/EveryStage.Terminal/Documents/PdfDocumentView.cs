@@ -20,6 +20,10 @@ internal sealed class PdfRenderService : IDisposable
     private readonly PdfDocument _document;
     private readonly object _gate = new();
     private readonly List<(PdfPageKey Key, bool Fast)> _queue = new();
+    // One-off renders (the PDF 演讲者视图's current/next page): never dropped by Schedule's
+    // queue replacement, and served only once the scheduled visible-page work has drained so
+    // the presenter never starves the screen it mirrors.
+    private readonly List<(PdfPageKey Key, TaskCompletionSource<Bitmap?> Done)> _oneOff = new();
     private readonly Thread _worker;
     private bool _disposed;
 
@@ -76,17 +80,41 @@ internal sealed class PdfRenderService : IDisposable
         }
     }
 
+    /// <summary>Renders one page at an exact size for a caller outside the view (the PDF
+    /// 演讲者视图）; the caller owns the bitmap. Null when disposed or the render fails.</summary>
+    public Task<Bitmap?> RenderOneOffAsync(PdfPageKey key)
+    {
+        var done = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_disposed) return Task.FromResult<Bitmap?>(null);
+            _oneOff.Add((key, done));
+            Monitor.Pulse(_gate);
+        }
+        return done.Task;
+    }
+
     private void Run()
     {
         while (true)
         {
             (PdfPageKey Key, bool Fast) job;
+            (PdfPageKey Key, TaskCompletionSource<Bitmap?> Done)? oneOff = null;
             lock (_gate)
             {
-                while (!_disposed && _queue.Count == 0) Monitor.Wait(_gate);
+                while (!_disposed && _queue.Count == 0 && _oneOff.Count == 0) Monitor.Wait(_gate);
                 if (_disposed) break;
-                job = _queue[0];
-                _queue.RemoveAt(0);
+                if (_queue.Count > 0)
+                {
+                    job = _queue[0];
+                    _queue.RemoveAt(0);
+                }
+                else
+                {
+                    oneOff = _oneOff[0];
+                    _oneOff.RemoveAt(0);
+                    job = (oneOff.Value.Key, false);
+                }
             }
             try
             {
@@ -95,13 +123,19 @@ internal sealed class PdfRenderService : IDisposable
                 var bitmap = new Bitmap(image);
                 bool deliver;
                 lock (_gate) deliver = !_disposed;
-                if (deliver) Rendered?.Invoke(job.Key, bitmap); else bitmap.Dispose();
+                if (oneOff is { } pending)
+                {
+                    if (deliver) pending.Done.TrySetResult(bitmap);
+                    else { bitmap.Dispose(); pending.Done.TrySetResult(null); }
+                }
+                else if (deliver) Rendered?.Invoke(job.Key, bitmap); else bitmap.Dispose();
             }
             catch (Exception ex)
             {
                 bool deliver;
                 lock (_gate) deliver = !_disposed;
-                if (deliver) Failed?.Invoke(job.Key, ex);
+                if (oneOff is { } pending) pending.Done.TrySetResult(null);
+                else if (deliver) Failed?.Invoke(job.Key, ex);
             }
         }
         _document.Dispose();
@@ -114,6 +148,8 @@ internal sealed class PdfRenderService : IDisposable
             if (_disposed) return;
             _disposed = true;
             _queue.Clear();
+            foreach (var pending in _oneOff) pending.Done.TrySetResult(null);
+            _oneOff.Clear();
             Monitor.PulseAll(_gate);
         }
         // The worker disposes the document once the page it may be rendering has finished.
@@ -631,6 +667,21 @@ public sealed class PdfDocumentView : IContentPainter, IDisposable
     {
         var bitmap = _cache.GetAnySize(Math.Max(0, CurrentPage - 1));
         return bitmap == null ? null : new Bitmap(bitmap);
+    }
+
+    /// <summary>Renders 1-based <paramref name="page"/> at <paramref name="width"/> px wide (height
+    /// follows the page aspect) on the view's render thread, for the PDF 演讲者视图. The caller
+    /// owns the bitmap; null when the view is disposed, the page is out of range, or rendering
+    /// fails. A cached rendering at least as wide is copied instead of re-rendering.</summary>
+    public async Task<Bitmap?> RenderPageCopyAsync(int page, int width)
+    {
+        if (_disposed || page < 1 || page > PageCount) return null;
+        width = Math.Clamp(width, 64, 1920);
+        var cached = _cache.GetAnySize(page - 1);
+        if (cached != null && cached.Width >= width) return new Bitmap(cached);
+        var size = _service.PageSizes[page - 1];
+        int height = Math.Max(1, (int)Math.Round(width * (double)size.Height / size.Width));
+        return await _service.RenderOneOffAsync(new PdfPageKey(page - 1, width, height));
     }
 
     public void Dispose()
