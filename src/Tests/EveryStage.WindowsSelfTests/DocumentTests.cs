@@ -451,7 +451,7 @@ internal static class DocumentTests
             var combo = Descendants(panel).OfType<ComboBox>().Single(c => c.AccessibleName == "音频输出设备");
             Require(combo.SelectedItem?.ToString() == "模拟输出" && settings.Current.AudioOutputDeviceId == "mock-endpoint",
                 "Device refresh lost the persisted output");
-            var sizeInput = Descendants(panel).OfType<NumericUpDown>().Single(c => c.AccessibleName == "大屏视频缩放百分比");
+            var sizeInput = Descendants(panel).OfType<NumericUpDown>().Single(c => c.AccessibleName == "大屏画面缩放百分比");
             var suffix = sizeInput.Parent!.Controls.OfType<Label>().Single(l => l.Text == "%");
             var viewport = (ScrollableControl)sizeInput.Parent.Parent!.Parent!;
             foreach (int width in new[] { 552, 488, 792, 552 })
