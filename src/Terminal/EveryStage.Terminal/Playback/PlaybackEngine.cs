@@ -488,6 +488,7 @@ public sealed partial class PlaybackEngine : IDisposable
         StopWaveformTimer();
         _output.ShowImageSurface();
         _output.ContentSurface.SetFrame(null);
+        RefreshProgramSize(); // nothing on air: surfaces back to 适应/100 (cast-owned ones untouched)
         ReleaseDocumentNow();
         _lastDirectPage = null;
         LastError = null;
@@ -768,6 +769,10 @@ public sealed partial class PlaybackEngine : IDisposable
         if (Channel == PlaybackChannel.Program) LocalPlaybackStarting?.Invoke();
 
         _currentFile = file;
+        // 画面尺寸 for this item (file override ?? global; documents/audio forced 适应/100)
+        // before any surface below shows it — also the re-apply point when local content
+        // returns after a device cast owned the surfaces.
+        RefreshProgramSize();
         LastError = null;
         IsCompleted = false;
         TimeSpan startAt = _pendingStartPosition;
@@ -1201,6 +1206,7 @@ public sealed partial class PlaybackEngine : IDisposable
         _audioController?.Stop();
         StopBackgroundAudio();
         StopWaveformTimer();
+        RefreshProgramSize(); // off air: surfaces back to 适应/100 for whatever comes next
         // Program is off air: release its document (a slide show still used by Preview stays open there).
         ReleaseDocumentNow();
         RaiseDocumentChanged();

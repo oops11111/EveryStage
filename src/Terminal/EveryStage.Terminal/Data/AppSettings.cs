@@ -71,7 +71,9 @@ public sealed class AppSettings
     private ProgramVideoMode _programVideoScaleMode = ProgramVideoMode.Fit;
     private int _programVideoScalePercent = 100;
 
-    /// <summary>Local video on the extended display only. Preview and device casts have their own sizing.</summary>
+    /// <summary>Global big-screen picture size （大屏画面尺寸） for local video and image. A file's
+    /// own override wins (see <see cref="ProgramSize"/>); Preview and device casts have their own
+    /// sizing. Key name kept from when this was video-only, so old settings.json loads unchanged.</summary>
     public ProgramVideoMode ProgramVideoScaleMode
     {
         get => _programVideoScaleMode;

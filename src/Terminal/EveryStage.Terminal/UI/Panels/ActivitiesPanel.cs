@@ -95,6 +95,8 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
     private readonly ToolStripMenuItem _moveFileToActivityItem;
     private readonly ToolStripMenuItem _musicCueItem;
     private readonly ToolStripMenuItem _transitionItem;
+    private readonly ToolStripMenuItem _scaleModeItem;
+    private readonly ToolStripMenuItem _scalePercentItem;
 
     /// <summary>The background-music playlists, for the per-section music cue.</summary>
     public Func<IReadOnlyList<Playlist>>? Playlists { get; set; }
@@ -126,6 +128,10 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
 
     /// <summary>Run this item now: MainWindow puts it on the big screen (or in Preview without one).</summary>
     public event Action<Activity, int>? RunRequested;
+
+    /// <summary>A file's 画面尺寸/百分比 override was edited and saved — MainWindow re-applies it
+    /// live when that file (same Id) is on the big screen.</summary>
+    public event Action<MediaFile>? FileScaleOverrideChanged;
 
     /// <summary>Row thumbnails, keyed by kind + source path, built off the UI thread by
     /// <see cref="FilesPanel.BuildThumbnail"/> (the same readers and fallback tiles the 文件 page uses).</summary>
@@ -361,6 +367,14 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
         _transitionItem = new ToolStripMenuItem("进入这一项的过场") { Enabled = false };
         _transitionItem.DropDownItems.Add(new ToolStripMenuItem("(placeholder)"));
         _transitionItem.DropDownOpening += (_, _) => FillTransitionMenu();
+        // 「画面尺寸」/「画面百分比」: per-file override for video/image, null follows the global
+        // setting; filled when the submenu opens, like 过场 above.
+        _scaleModeItem = new ToolStripMenuItem("画面尺寸") { Enabled = false };
+        _scaleModeItem.DropDownItems.Add(new ToolStripMenuItem("(placeholder)"));
+        _scaleModeItem.DropDownOpening += (_, _) => FillScaleMenu(_scaleModeItem, percent: false);
+        _scalePercentItem = new ToolStripMenuItem("画面百分比") { Enabled = false };
+        _scalePercentItem.DropDownItems.Add(new ToolStripMenuItem("(placeholder)"));
+        _scalePercentItem.DropDownOpening += (_, _) => FillScaleMenu(_scalePercentItem, percent: true);
         // Grouped by kind (AP-10's regrouping): run / section structure / per-item settings
         // the panel doesn't edit in place / file order & placement / batch.
         _editMenu.Items.AddRange(new ToolStripItem[]
@@ -368,7 +382,7 @@ public sealed partial class ActivitiesPanel : UserControl, IActivityRowHost
             _playSelectedItem, new ToolStripSeparator(),
             _addFileButton, _renameActivityItem, _duplicateActivityItem,
             _moveActivityUpItem, _moveActivityDownItem, _deleteActivityItem, new ToolStripSeparator(),
-            _musicCueItem, _transitionItem, _documentSettingsButton, new ToolStripSeparator(),
+            _musicCueItem, _transitionItem, _scaleModeItem, _scalePercentItem, _documentSettingsButton, new ToolStripSeparator(),
             _moveUpButton, _moveDownButton, _moveFileToActivityItem, _removeButton, new ToolStripSeparator(),
             _batchPropertiesButton, _batchRemoveButton,
         });

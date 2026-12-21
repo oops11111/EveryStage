@@ -20,6 +20,7 @@ public sealed class ContentSurface : Control
     private bool _liveFrames;
     private IContentPainter? _painter;
     private EveryStage.Rendering.VideoScaleMode _scaleMode = EveryStage.Rendering.VideoScaleMode.Fit;
+    private int _scalePercent = 100;
     private static Cursor? s_hiddenCursor;
 
     /// <summary>How the frame maps onto this surface. Fit (default, the extended display) shows the whole
@@ -28,6 +29,23 @@ public sealed class ContentSurface : Control
     {
         get => _scaleMode;
         set { _scaleMode = value; _transitionToDirty = true; Invalidate(); }
+    }
+
+    /// <summary>Picture size percent (50–100) on top of <see cref="ScaleMode"/>: the mapped
+    /// picture shrinks toward the centre, black around it — the still-image twin of the video
+    /// presenter's ScalePercent. The Preview monitor never sets it (stays 100).</summary>
+    public int ScalePercent
+    {
+        get => _scalePercent;
+        set
+        {
+            int clamped = Math.Clamp(value, 50, 100);
+            if (clamped == _scalePercent) return;
+            _scalePercent = clamped;
+            ReleaseScaled(); // the cached still was scaled for the old destination size
+            _transitionToDirty = true;
+            Invalidate();
+        }
     }
 
     /// <summary>The painter currently drawing this surface (null when a plain frame is shown).</summary>
@@ -241,16 +259,20 @@ public sealed class ContentSurface : Control
         if (_frame == null) return;
         graphics.InterpolationMode = _liveFrames ? InterpolationMode.HighQualityBilinear : InterpolationMode.HighQualityBicubic;
 
+        float percent = _scalePercent / 100f;
         float scale = _scaleMode switch
         {
             EveryStage.Rendering.VideoScaleMode.FitWidth => (float)Width / _frame.Width,
             EveryStage.Rendering.VideoScaleMode.Fill => Math.Max((float)Width / _frame.Width, (float)Height / _frame.Height),
             EveryStage.Rendering.VideoScaleMode.Stretch => 0f, // handled below
             _ => Math.Min((float)Width / _frame.Width, (float)Height / _frame.Height),
-        };
+        } * percent;
         if (_scaleMode == EveryStage.Rendering.VideoScaleMode.Stretch)
         {
-            DrawNoEdgeBleed(graphics, new Rectangle(0, 0, Width, Height));
+            int stretchWidth = Math.Max(1, (int)(Width * percent));
+            int stretchHeight = Math.Max(1, (int)(Height * percent));
+            DrawNoEdgeBleed(graphics, new Rectangle(
+                (Width - stretchWidth) / 2, (Height - stretchHeight) / 2, stretchWidth, stretchHeight));
             return;
         }
         int drawWidth = (int)(_frame.Width * scale);

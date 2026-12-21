@@ -163,6 +163,17 @@ internal sealed class SharedPreviewDock : Panel
 
     /// <summary>Error card "从文件库移除".</summary>
     public event Action<MediaFile>? RemoveFromLibraryRequested;
+
+    /// <summary>The PGM mirror's right-click 画面尺寸 state, read at menu-open time: the global
+    /// mode/percent (checked in the menu) and whether the on-air file pins its own override
+    /// (then the menu carries the 不生效 note). Wired by MainWindow; null hides the menu items'
+    /// checks and the note.</summary>
+    public Func<(ProgramVideoMode Mode, int Percent, bool CurrentFileHasOverride)>? ProgramSizeState { get; set; }
+
+    /// <summary>The operator picked a global 画面尺寸/百分比 in the PGM mirror's right-click menu
+    /// (null = that dimension unchanged). MainWindow persists it to 设置； the engine re-applies
+    /// it to the on-air video/image at once through the settings-changed path.</summary>
+    public event Action<ProgramVideoMode?, int?>? ProgramSizeChangeRequested;
     public Control DeviceVideoHost => _deviceCard.VideoHost;
 
     public SharedPreviewDock(OutputStateMachine stateMachine)
@@ -751,6 +762,21 @@ internal sealed class SharedPreviewDock : Panel
             _frame.Controls.Add(Surface);
             _frame.Controls.Add(Mirror);
             Mirror.Click += (_, _) => { if (_program == null) ExtendDisplayWizard.Show(_dock.FindForm()); };
+            // Right-click on the PGM picture: global 画面尺寸/百分比, live on the on-air
+            // video/image. Rebuilt at open time so the checks read the current global values.
+            var programSizeMenu = ModernUi.CreateThemedMenu(dock);
+            programSizeMenu.Opening += (_, _) =>
+            {
+                programSizeMenu.Items.Clear();
+                var state = _dock.ProgramSizeState?.Invoke();
+                if (state?.CurrentFileHasOverride == true)
+                    programSizeMenu.Items.Add(new ToolStripMenuItem("当前文件有单独画面设置，全局切换对它不生效") { Enabled = false });
+                programSizeMenu.Items.Add(ProgramSizeMenu.ModeItem(state?.Mode, includeFollow: false,
+                    mode => _dock.ProgramSizeChangeRequested?.Invoke(mode, null)));
+                programSizeMenu.Items.Add(ProgramSizeMenu.PercentItem(state?.Percent, includeFollow: false,
+                    percent => _dock.ProgramSizeChangeRequested?.Invoke(null, percent)));
+            };
+            Mirror.ContextMenuStrip = programSizeMenu;
             _caption = ModernUi.SetForegroundRole(new Label { Font = new Font(ModernUi.UiFont, 8.5F), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true }, UiForegroundRole.Muted);
             // OP-25: clicking the window's caption activates it — a neutral gesture that only
             // switches the follow target (the document bar follows the active window). It never

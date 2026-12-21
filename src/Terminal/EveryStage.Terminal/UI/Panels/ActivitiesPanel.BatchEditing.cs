@@ -160,6 +160,47 @@ public sealed partial class ActivitiesPanel
         }
     }
 
+    /// <summary>Fills one 画面尺寸/百分比 submenu for the selected file at open time — the
+    /// FillTransitionMenu shape: set, TrySave (which reloads and says so on failure), log per
+    /// property, then let MainWindow re-apply it live if this file is on the big screen.
+    /// Deliberately not DetailEditLocked: changing the size of the on-air item is the point.</summary>
+    private void FillScaleMenu(ToolStripMenuItem parent, bool percent)
+    {
+        parent.DropDownItems.Clear();
+        if (GetSelection() is not (_, _, { } file)) return;
+        void Apply(ProgramVideoMode? mode, int? scalePercent)
+        {
+            if (file.ScaleModeOverride == mode && file.ScalePercentOverride == scalePercent) return;
+            var (oldMode, oldPercent) = (file.ScaleModeOverride, file.ScalePercentOverride);
+            file.ScaleModeOverride = mode;
+            file.ScalePercentOverride = scalePercent;
+            if (!TrySave())
+            {
+                file.ScaleModeOverride = oldMode;
+                file.ScalePercentOverride = oldPercent;
+                return;
+            }
+            if (oldMode != mode)
+                _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScaleModeOverride),
+                    oldMode?.ToString(), mode?.ToString());
+            if (oldPercent != scalePercent)
+                _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScalePercentOverride),
+                    oldPercent?.ToString(), scalePercent?.ToString());
+            FileScaleOverrideChanged?.Invoke(file);
+        }
+        var built = percent
+            ? ProgramSizeMenu.PercentItem(file.ScalePercentOverride, includeFollow: true,
+                value => Apply(file.ScaleModeOverride, value))
+            : ProgramSizeMenu.ModeItem(file.ScaleModeOverride, includeFollow: true,
+                value => Apply(value, file.ScalePercentOverride));
+        while (built.DropDownItems.Count > 0)
+        {
+            var item = built.DropDownItems[0];
+            built.DropDownItems.RemoveAt(0);
+            parent.DropDownItems.Add(item);
+        }
+    }
+
     /// <summary>Fills 「移动到环节 ▸」at submenu-open time, same fill-on-open pattern as
     /// <see cref="FillMusicCueMenu"/>/<see cref="FillTransitionMenu"/>. Single selection: one
     /// item per OTHER activity of the current scenario (the file's own activity is pointless
@@ -324,6 +365,8 @@ public sealed partial class ActivitiesPanel
         _addFileButton.Enabled = activity != null;
         _musicCueItem.Enabled = activity != null;
         _transitionItem.Enabled = file != null;
+        _scaleModeItem.Enabled = ProgramSize.AppliesTo(file);
+        _scalePercentItem.Enabled = ProgramSize.AppliesTo(file);
         // DEV-03: the dialog edits the same dangerous presentation attrs the panel locks
         // （每张停留/循环/放映方式) — locked while the file is on air or next, unlocked from
         // the detail panel like the in-place editors.

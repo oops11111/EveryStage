@@ -38,6 +38,7 @@ await RunAsync("Device identity persistence", () =>
 await RunAsync("Output state machine", () => Task.FromResult(TestOutputStateMachine()));
 await RunAsync("Media queue navigation", () => Task.FromResult(TestMediaQueue()));
 await RunAsync("Settings migration", () => Task.FromResult(TestSettingsMigration()));
+await RunAsync("Program size: file override wins, follows global, percent clamped, clone/JSON round trip", () => Task.FromResult(TestProgramSize()));
 await RunAsync("Video FTB brightness mapping", () => Task.FromResult(TestVideoDimming()));
 await RunAsync("Pre-show check: missing, unsupported and spreadsheet files are found; good files pass", () =>
 {
@@ -1135,6 +1136,65 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
     if (!DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(null), on)) return (false, "File without saved settings must follow the default.");
     if (DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(new DocumentPlaybackSettings { KeepOriginalTransitions = false }), on)) return (false, "A saved opt-out must win over the default on.");
     if (!DocumentPlaybackSettings.EffectiveKeepOriginalTransitions(FileWith(new DocumentPlaybackSettings { KeepOriginalTransitions = true }), off)) return (false, "A saved opt-in must win over the default off.");
+    return (true, null);
+}
+
+(bool, string?) TestProgramSize()
+{
+    var global = new AppSettings { ProgramVideoScaleMode = ProgramVideoMode.Fill, ProgramVideoScalePercent = 80 };
+    var follow = new MediaFile { SourcePath = "a.mp4", Kind = MediaKind.Video };
+    if (ProgramSize.Effective(follow, global) != (ProgramVideoMode.Fill, 80))
+        return (false, "A file without overrides must follow the global size.");
+    if (ProgramSize.Effective(null, global) != (ProgramVideoMode.Fill, 80))
+        return (false, "No file must resolve to the global size.");
+    if (ProgramSize.HasOverride(follow)) return (false, "An unset file must not report an override.");
+
+    // Each dimension falls back independently: mode pinned, percent follows (and vice versa).
+    var modeOnly = new MediaFile { SourcePath = "b.png", Kind = MediaKind.Image, ScaleModeOverride = ProgramVideoMode.Stretch };
+    if (ProgramSize.Effective(modeOnly, global) != (ProgramVideoMode.Stretch, 80))
+        return (false, "A mode-only override must win the mode and follow the global percent.");
+    var percentOnly = new MediaFile { SourcePath = "c.mp4", Kind = MediaKind.Video, ScalePercentOverride = 60 };
+    if (ProgramSize.Effective(percentOnly, global) != (ProgramVideoMode.Fill, 60))
+        return (false, "A percent-only override must win the percent and follow the global mode.");
+    if (!ProgramSize.HasOverride(modeOnly) || !ProgramSize.HasOverride(percentOnly))
+        return (false, "A pinned dimension must report an override.");
+
+    // Hand-edited percents clamp into 50–100 instead of breaking the picture.
+    var wild = new MediaFile { SourcePath = "d.mp4", Kind = MediaKind.Video, ScalePercentOverride = 200 };
+    if (ProgramSize.Effective(wild, global).Percent != 100) return (false, "Percent above 100 must clamp to 100.");
+    wild.ScalePercentOverride = 10;
+    if (ProgramSize.Effective(wild, global).Percent != 50) return (false, "Percent below 50 must clamp to 50.");
+
+    if (!ProgramSize.AppliesTo(follow) || !ProgramSize.AppliesTo(modeOnly)
+        || ProgramSize.AppliesTo(new MediaFile { SourcePath = "e.pdf", Kind = MediaKind.Document })
+        || ProgramSize.AppliesTo(new MediaFile { SourcePath = "f.mp3", Kind = MediaKind.Audio })
+        || ProgramSize.AppliesTo(null))
+        return (false, "Picture size must apply to video/image only.");
+
+    // Clone carries the override (library → activity copies keep their size).
+    var clone = modeOnly.Clone();
+    if (clone.ScaleModeOverride != ProgramVideoMode.Stretch || clone.ScalePercentOverride != null)
+        return (false, "Clone must copy the picture-size override.");
+
+    // JSON round trip with the stores' options (enum as string), and old JSON without the
+    // fields loading as 跟随全局.
+    var options = new System.Text.Json.JsonSerializerOptions
+    {
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+    };
+    var saved = new MediaFile
+    {
+        SourcePath = "g.png", Kind = MediaKind.Image,
+        ScaleModeOverride = ProgramVideoMode.Fill, ScalePercentOverride = 70,
+    };
+    var loaded = System.Text.Json.JsonSerializer.Deserialize<MediaFile>(
+        System.Text.Json.JsonSerializer.Serialize(saved, options), options);
+    if (loaded?.ScaleModeOverride != ProgramVideoMode.Fill || loaded.ScalePercentOverride != 70)
+        return (false, "Picture-size override did not survive a JSON round trip.");
+    var legacy = System.Text.Json.JsonSerializer.Deserialize<MediaFile>(
+        "{\"SourcePath\":\"h.mp4\",\"Kind\":\"Video\"}", options);
+    if (legacy == null || legacy.ScaleModeOverride != null || legacy.ScalePercentOverride != null)
+        return (false, "Legacy JSON without size fields must load as follow-global.");
     return (true, null);
 }
 

@@ -202,15 +202,15 @@ public sealed class SettingsPanel : UserControl
         extendWizard.Click += (_, _) => ExtendDisplayWizard.Show(this);
         output.AddRow("扩展屏", "终端机输出到哪个显示器；列表每次打开本页时重新枚举。更改前会确认，10 秒内可撤销。" +
             "电脑只复制了屏幕或没认出第二块屏时，用「扩展屏向导」（等同 Win+P → 扩展）", "重启后生效", UiForegroundRole.Muted, _monitorComboBox, extendWizard);
-        _programVideoMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "大屏视频缩放模式" };
+        _programVideoMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "大屏画面缩放模式" };
         _programVideoMode.Items.AddRange(new object[] { "适应 (Fit)", "填充 (Fill)", "拉伸 (Stretch)" });
         _programVideoMode.SelectedIndex = (int)settings.ProgramVideoScaleMode;
         ModernUi.StyleComboBox(_programVideoMode);
         _programVideoPercent = new NumericUpDown
         {
-            Minimum = 50, Maximum = 100, Width = 70, Value = settings.ProgramVideoScalePercent, AccessibleName = "大屏视频缩放百分比"
+            Minimum = 50, Maximum = 100, Width = 70, Value = settings.ProgramVideoScalePercent, AccessibleName = "大屏画面缩放百分比"
         };
-        output.AddRow("大屏视频尺寸", "仅影响大屏本地视频。适应保留完整画面，填充会裁剪，拉伸会改变宽高比。画面居中显示，缩小后四周留黑。",
+        output.AddRow("大屏画面尺寸", "大屏本地视频与图片的全局尺寸；文件右键可给单个文件单独设置，文件级优先。适应保留完整画面，填充会裁剪，拉伸会改变宽高比。画面居中显示，缩小后四周留黑。播出窗右键也可实时切换。",
             "下一帧生效", UiForegroundRole.Accent, _programVideoMode, _programVideoPercent,
             ModernUi.SetForegroundRole(new Label { Text = "%", AutoSize = true }, UiForegroundRole.Muted));
         _castClick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "投屏键" };
@@ -542,9 +542,9 @@ public sealed class SettingsPanel : UserControl
                 $"把扩展屏改为「{selected?.ToString() ?? "自动选择"}」？\n大屏会在显示设置变化或重启后绑定到新的显示器。");
         };
         _programVideoMode.SelectedIndexChanged += (_, _) =>
-            Commit(s => s.ProgramVideoScaleMode = (ProgramVideoMode)_programVideoMode.SelectedIndex, "大屏视频缩放模式");
+            Commit(s => s.ProgramVideoScaleMode = (ProgramVideoMode)_programVideoMode.SelectedIndex, "大屏画面缩放模式");
         _programVideoPercent.ValueChanged += (_, _) =>
-            Commit(s => s.ProgramVideoScalePercent = (int)_programVideoPercent.Value, "大屏视频尺寸");
+            Commit(s => s.ProgramVideoScalePercent = (int)_programVideoPercent.Value, "大屏画面尺寸");
         _defaultStayDurationEnabledCheckbox.CheckedChanged += (_, _) => CommitStayDuration();
         _defaultStayDurationSeconds.ValueChanged += (_, _) => CommitStayDuration();
         _completionComboBox.SelectedIndexChanged += (_, _) =>

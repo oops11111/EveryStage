@@ -44,6 +44,18 @@ public sealed class MediaFile
     /// <summary>The big-screen transition into this item; null uses the 设置 default.</summary>
     public TransitionStyle? TransitionOverride { get; set; }
 
+    /// <summary>Per-file big-screen picture size （画面尺寸）: how this video/image maps onto the
+    /// extended display. Null follows the global 设置 value
+    /// (<see cref="AppSettings.ProgramVideoScaleMode"/>); a set value wins over it. Only
+    /// meaningful for Video/Image — documents and audio always show whole at 100%.</summary>
+    public ProgramVideoMode? ScaleModeOverride { get; set; }
+
+    /// <summary>Per-file big-screen picture size percent (50–100, centred, black around the
+    /// shrunken picture). Null follows the global 设置 value
+    /// (<see cref="AppSettings.ProgramVideoScalePercent"/>); resolved through
+    /// <see cref="ProgramSize.Effective"/>, which clamps hand-edited values into range.</summary>
+    public int? ScalePercentOverride { get; set; }
+
     /// <summary>Import-time hint that this file may need transcoding before it can play
     /// (see <c>FileLibraryStore.TranscodeRiskFor</c>). Only a container-level guess made when the
     /// file is imported — a decode probe at playback time always outranks it, so a file flagged
@@ -78,6 +90,8 @@ public sealed class MediaFile
         BackgroundAudioVisual = BackgroundAudioVisual,
         Document = Document?.Clone(),
         TransitionOverride = TransitionOverride,
+        ScaleModeOverride = ScaleModeOverride,
+        ScalePercentOverride = ScalePercentOverride,
         NeedsTranscode = NeedsTranscode,
         TranscodeReason = TranscodeReason,
     };
