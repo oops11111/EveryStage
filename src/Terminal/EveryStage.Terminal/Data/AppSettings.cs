@@ -181,6 +181,11 @@ public sealed class AppSettings
     /// the big screen while WPS's presenter view has the focus. On by default.</summary>
     public bool GlobalFadeToBlackEnabled { get; set; } = true;
 
+    /// <summary>The 切换编辑器 key (<see cref="HotkeyAction.ToggleEditor"/>, Ctrl+Shift+W by default)
+    /// works globally (like the 黑场 key), so it still reaches the Word editor while another program
+    /// is in front — and back. On by default.</summary>
+    public bool GlobalToggleEditorEnabled { get; set; } = true;
+
     /// <summary>Black / white screen and back also use the slide transition.</summary>
     public bool TransitionOnBlackScreen { get; set; }
 

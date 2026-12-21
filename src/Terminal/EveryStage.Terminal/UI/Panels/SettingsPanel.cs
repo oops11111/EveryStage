@@ -87,6 +87,7 @@ public sealed class SettingsPanel : UserControl
     private readonly Dictionary<HotkeyAction, HotkeyCaptureButton> _hotkeyButtons = new();
     private CheckBox? _globalEmergency;
     private CheckBox? _globalFadeToBlack;
+    private CheckBox? _globalToggleEditor;
     private bool _loading;
     private Action? _refreshSection;
     private Action? _refreshNavigation;
@@ -664,6 +665,7 @@ public sealed class SettingsPanel : UserControl
             foreach (var (action, button) in _hotkeyButtons) button.Keys = settings.HotkeyFor(action);
             if (_globalEmergency != null) _globalEmergency.Checked = settings.GlobalEmergencyStopEnabled;
             if (_globalFadeToBlack != null) _globalFadeToBlack.Checked = settings.GlobalFadeToBlackEnabled;
+            if (_globalToggleEditor != null) _globalToggleEditor.Checked = settings.GlobalToggleEditorEnabled;
         }
         finally { _loading = false; }
         Invalidate(true);
@@ -775,6 +777,8 @@ public sealed class SettingsPanel : UserControl
         _globalEmergency = globalEmergency;
         var globalFadeToBlack = new CheckBox { Text = "全局注册", AutoSize = true, Checked = settings.GlobalFadeToBlackEnabled, AccessibleName = "全局黑场热键" };
         _globalFadeToBlack = globalFadeToBlack;
+        var globalToggleEditor = new CheckBox { Text = "全局注册", AutoSize = true, Checked = settings.GlobalToggleEditorEnabled, AccessibleName = "全局切换编辑器热键" };
+        _globalToggleEditor = globalToggleEditor;
         var buttons = _hotkeyButtons;
         bool reverting = false;
 
@@ -857,12 +861,15 @@ public sealed class SettingsPanel : UserControl
                 HotkeyAction.PreviousItem => "活动：回到当前环节的上一项。",
                 HotkeyAction.NextItem => "活动：当前环节的下一项；环节结束后需要先选中下一个环节。",
                 HotkeyAction.FadeToBlack => "大屏渐黑 / 恢复：画面与节目声音一起淡出、一起恢复，输出不断开。勾选「全局注册」后，其他程序在前台时也有效（直通放映时也能黑场）；在输入框里打字或正在编辑 Office 文档时不生效。时长在「输出与播放」里设置。",
+                HotkeyAction.ToggleEditor => "Word 实时编辑上屏（或预览）时，把 WPS/Word 编辑窗口切到前台滚动、编辑；再按一次切回 EveryStage 主窗口。勾选「全局注册」后，在编辑器或其他程序里按也有效。没有打开的 Word 编辑窗口时，把 EveryStage 主窗口切到前台。",
                 _ => "",
             };
             if (action == HotkeyAction.EmergencyStopGlobal)
                 hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, globalEmergency, reset);
             else if (action == HotkeyAction.FadeToBlack)
                 hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, globalFadeToBlack, reset);
+            else if (action == HotkeyAction.ToggleEditor)
+                hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, globalToggleEditor, reset);
             else
                 hotkeys.AddRow(Hotkeys.Label(action), description, null, null, button, reset);
         }
@@ -890,14 +897,25 @@ public sealed class SettingsPanel : UserControl
             try { globalFadeToBlack.Checked = _settingsStore.Current.GlobalFadeToBlackEnabled; }
             finally { reverting = false; }
         };
+        globalToggleEditor.CheckedChanged += (_, _) =>
+        {
+            if (reverting || _loading) return;
+            // Disabling is not dangerous (only convenience is lost), so no confirmation — same as 黑场.
+            bool saved = SaveWith(s => s.GlobalToggleEditorEnabled = globalToggleEditor.Checked, "切换编辑器设置");
+            if (saved) return;
+            reverting = true;
+            try { globalToggleEditor.Checked = _settingsStore.Current.GlobalToggleEditorEnabled; }
+            finally { reverting = false; }
+        };
         var resetAll = new RoundedActionButton { Text = "全部恢复默认", Width = 120, Height = 30 };
         ModernUi.StyleButton(resetAll);
         resetAll.Click += (_, _) =>
         {
-            if (!SaveWith(s => { s.Hotkeys = new(HotkeyDefaults.Codes); s.GlobalEmergencyStopEnabled = true; s.GlobalFadeToBlackEnabled = true; }, "热键")) return;
+            if (!SaveWith(s => { s.Hotkeys = new(HotkeyDefaults.Codes); s.GlobalEmergencyStopEnabled = true; s.GlobalFadeToBlackEnabled = true; s.GlobalToggleEditorEnabled = true; }, "热键")) return;
             foreach (var (action, button) in buttons) button.Keys = Hotkeys.Defaults[action];
             globalEmergency.Checked = true;
             globalFadeToBlack.Checked = true;
+            globalToggleEditor.Checked = true;
         };
         hotkeys.AddNote("Space（空格）默认是全局播放 / 暂停（大屏有本地媒体在播时控制大屏，否则控制预览）；下一项只用按钮或 Ctrl+→。在输入框里打字时这些键不生效。PDF 翻页和音频播放条自己的按键固定，不在此列。");
         hotkeys.AddButtons(resetAll);

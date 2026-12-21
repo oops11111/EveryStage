@@ -17,6 +17,7 @@ public static class Hotkeys
         HotkeyAction.PreviousItem => "上一项（当前环节内）",
         HotkeyAction.NextItem => "下一项（当前环节内）",
         HotkeyAction.FadeToBlack => "黑场（FTB）",
+        HotkeyAction.ToggleEditor => "切换 Word 编辑器 / 主窗口",
         _ => action.ToString(),
     };
 

@@ -3,10 +3,10 @@ using System.Runtime.InteropServices;
 namespace EveryStage.Terminal.UI;
 
 /// <summary>
-/// The 黑场 key (Ctrl+B by default, 设置 · 热键), working while another program is in front — the
-/// same three routes as <see cref="EmergencyStopHotkey"/>, with one addition: a suppress predicate
-/// (focus inside a text box) that all three routes honour, so the key keeps editing text instead
-/// of blacking the screen. The routes:
+/// One rebindable operator key that also works while another program is in front （黑场 Ctrl+B and
+/// 切换编辑器 Ctrl+Shift+W by default, 设置 · 热键) — the same three routes as
+/// <see cref="EmergencyStopHotkey"/>, with one addition: a suppress predicate (focus inside a text
+/// box) that all three routes honour, so the key keeps editing text instead of firing. The routes:
 /// <list type="number">
 /// <item>RegisterHotKey on a message-only window (MOD_NOREPEAT) — the preferred route.</item>
 /// <item>When Windows refuses it — another program owns the key — a low-level keyboard hook that
@@ -26,6 +26,8 @@ internal sealed class GlobalHotkey : NativeWindow, IMessageFilter, IDisposable
     private readonly Action _toggle;
     private readonly Action<string> _failure;
     private readonly Func<bool>? _suppress;
+    private readonly string _name; // for the failure notice: 黑场 / 切换编辑器
+    private readonly string _insideHint; // what still works inside EveryStage when global fails
     private readonly HookProc _hookProc; // kept alive: Windows calls it through a function pointer
     private readonly SynchronizationContext? _ui;
     private Keys _key = Keys.None;
@@ -81,17 +83,22 @@ internal sealed class GlobalHotkey : NativeWindow, IMessageFilter, IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandle(string? name);
 
-    /// <param name="toggle">What the key does (the FTB toggle).</param>
+    /// <param name="toggle">What the key does.</param>
     /// <param name="failure">Shown once when neither global route can be set up.</param>
     /// <param name="suppress">When true, the key is left alone on all three routes (typing).</param>
-    public GlobalHotkey(Action toggle, Action<string> failure, Func<bool>? suppress = null)
+    /// <param name="name">The action's short name for the failure notice （黑场 / 切换编辑器）.</param>
+    /// <param name="insideHint">What pressing the key inside EveryStage still does, for that notice.</param>
+    public GlobalHotkey(Action toggle, Action<string> failure, Func<bool>? suppress = null,
+        string name = "黑场", string insideHint = "仍可黑场")
     {
         _toggle = toggle;
         _failure = failure;
         _suppress = suppress;
+        _name = name;
+        _insideHint = insideHint;
         _hookProc = OnKeyboardHook;
         _ui = SynchronizationContext.Current;
-        CreateHandle(new CreateParams { Parent = new IntPtr(-3), Caption = "EveryStage Black Screen" });
+        CreateHandle(new CreateParams { Parent = new IntPtr(-3), Caption = $"EveryStage {name}" });
         Application.AddMessageFilter(this);
         EmergencyStopHotkey.RecordingChanged += OnRecordingChanged;
     }
@@ -137,8 +144,8 @@ internal sealed class GlobalHotkey : NativeWindow, IMessageFilter, IDisposable
         int error = Marshal.GetLastWin32Error();
         _hook = SetWindowsHookEx(WH_KEYBOARD_LL, _hookProc, GetModuleHandle(null), 0);
         if (_hook == IntPtr.Zero)
-            _failure($"全局黑场 {Data.Hotkeys.Format(key)} 无法在全局生效（注册错误 {error}，键盘监听错误 {Marshal.GetLastWin32Error()}）。" +
-                     "在 EveryStage 窗口内按此键仍可黑场；也可在「设置 · 热键」换一个键。");
+            _failure($"全局{_name} {Data.Hotkeys.Format(key)} 无法在全局生效（注册错误 {error}，键盘监听错误 {Marshal.GetLastWin32Error()}）。" +
+                     $"在 EveryStage 窗口内按此键{_insideHint}；也可在「设置 · 热键」换一个键。");
         GlobalStateChanged?.Invoke();
     }
 
@@ -151,7 +158,7 @@ internal sealed class GlobalHotkey : NativeWindow, IMessageFilter, IDisposable
         _keyDown = false;
     }
 
-    /// <summary>The low-level hook: matches only the 黑场 key (with its modifiers), on the key-down
+    /// <summary>The low-level hook: matches only this key (with its modifiers), on the key-down
     /// edge, posts the toggle and always passes the key on. Never throws: an exception escaping
     /// a low-level hook proc destabilises input system-wide, so the fire is guarded and the key
     /// is passed on regardless.</summary>

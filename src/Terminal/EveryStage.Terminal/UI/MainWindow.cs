@@ -72,6 +72,7 @@ public sealed class MainWindow : GradientForm
     private readonly RoundedActionButton _ftbButton;
     private readonly EmergencyStopHotkey _emergencyHotkey;
     private readonly GlobalHotkey _blackScreenHotkey;
+    private readonly GlobalHotkey _editorHotkey;
     /// <summary>A device is connected but held in the preview window only (not on Program). When
     /// the monitor column is collapsed the device card is invisible, so the title-bar status
     /// carries the fact instead (OP-29) — the column's expand button is the way back to it.</summary>
@@ -470,6 +471,12 @@ public sealed class MainWindow : GradientForm
         _blackScreenHotkey = new GlobalHotkey(ToggleFadeToBlack, message => _toastStack.Show(message, ToastSeverity.Critical),
             () => FocusIsInTextBox(this) || _playback?.OfficeSession?.Status == OfficeSessionStatus.Editing);
         _blackScreenHotkey.Configure(settingsStore.Current.GlobalFadeToBlackEnabled, settingsStore.Current.HotkeyFor(HotkeyAction.FadeToBlack));
+        // The editor key is global the same way when enabled, and deliberately NOT suppressed while
+        // editing: pressed inside the WPS/Word editor it is the way back to this window. No text-box
+        // suppression either — Ctrl+Shift+W edits nothing.
+        _editorHotkey = new GlobalHotkey(ToggleEditorWindow, message => _toastStack.Show(message, ToastSeverity.Critical),
+            name: "切换编辑器", insideHint: "仍可切换编辑器");
+        _editorHotkey.Configure(settingsStore.Current.GlobalToggleEditorEnabled, settingsStore.Current.HotkeyFor(HotkeyAction.ToggleEditor));
         _toastStack.NoticesChanged += UpdateStickyBadge; // DEV-10: collapsed-column count badge
         if (_playback != null) _playback.PlaybackAbnormallyInterrupted += OnPlaybackAbnormallyInterrupted;
 
@@ -1195,6 +1202,40 @@ public sealed class MainWindow : GradientForm
         _ftbController.Toggle();
     }
 
+    /// <summary>切换编辑器 (Ctrl+Shift+W by default): Word live editing keeps its editor window on the
+    /// operator's screen, often behind this one. The key brings that editor to the front to scroll
+    /// or edit; pressed again while the editor is in front, it brings this window back. The Program
+    /// document wins over a preview one — the on-air document is the one being driven. With no Word
+    /// editor open the key still brings this window to the front from any other program; only when
+    /// this window is already in front does it just say there is no editor. It never opens anything.</summary>
+    private void ToggleEditorWindow()
+    {
+        var writer = _playback?.OfficeSession as WriterSession
+            ?? _preview.OfficeSession as WriterSession
+            ?? _preview2.OfficeSession as WriterSession;
+        var foreground = NativeMethods.GetForegroundWindow();
+        var foregroundRoot = foreground == IntPtr.Zero ? IntPtr.Zero : NativeMethods.GetAncestor(foreground, NativeMethods.GA_ROOT);
+        bool editorInFront = writer != null && writer.EditorWindow != IntPtr.Zero
+            && NativeMethods.IsWindow(writer.EditorWindow)
+            && (foreground == writer.EditorWindow || foregroundRoot == writer.EditorWindow);
+        if (writer != null && writer.EditorWindow != IntPtr.Zero && NativeMethods.IsWindow(writer.EditorWindow) && !editorInFront)
+        {
+            writer.BringEditorToFront();
+            return;
+        }
+        bool mainInFront = IsHandleCreated && (foreground == Handle || foregroundRoot == Handle);
+        if (editorInFront || !mainInFront)
+        {
+            // Back to EveryStage: the window may be hidden (X hides it) or minimised.
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+            return;
+        }
+        _toastStack.Show("没有打开的 Word 编辑窗口（Word 实时编辑上屏或预览时可用）。", ToastSeverity.Info);
+    }
+
     private void StopProgramOutput() =>
         _ftbController.RunStop(_playback?.IsPassthroughHandoff == true, StopProgramSources);
 
@@ -1348,6 +1389,7 @@ public sealed class MainWindow : GradientForm
         if (settings.Theme != ModernUi.CurrentTheme) ApplyTheme(settings.Theme);
         _emergencyHotkey.Configure(settings.GlobalEmergencyStopEnabled, settings.HotkeyFor(HotkeyAction.EmergencyStopGlobal));
         _blackScreenHotkey.Configure(settings.GlobalFadeToBlackEnabled, settings.HotkeyFor(HotkeyAction.FadeToBlack));
+        _editorHotkey.Configure(settings.GlobalToggleEditorEnabled, settings.HotkeyFor(HotkeyAction.ToggleEditor));
     }
 
     private void OnAudioOutputFallback(string message)
@@ -1514,6 +1556,7 @@ public sealed class MainWindow : GradientForm
     {
         if (disposing) _emergencyHotkey?.Dispose();
         if (disposing) _blackScreenHotkey?.Dispose();
+        if (disposing) _editorHotkey?.Dispose();
         if (disposing)
         {
             _stateMachine.StateChanged -= OnStateChanged;

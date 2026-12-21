@@ -989,6 +989,8 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
         if (!hotkeys.GlobalEmergencyStopEnabled || hotkeys.HotkeyCode(HotkeyAction.EmergencyStopGlobal) != 123
             || hotkeys.HotkeyCode(HotkeyAction.EmergencyStopLocal) != 27
             || hotkeys.HotkeyCode(HotkeyAction.PauseProgram) != 32 // schema 5: the old P became Space (播放 / 暂停)
+            || hotkeys.HotkeyCode(HotkeyAction.ToggleEditor) != (0x20000 | 0x10000 | 87) // Ctrl+Shift+W, also for settings saved before it existed
+            || !hotkeys.GlobalToggleEditorEnabled
             || hotkeys.Clone().Hotkeys == hotkeys.Hotkeys)
             return (false, "Hotkey defaults / migration / deep clone are wrong.");
 

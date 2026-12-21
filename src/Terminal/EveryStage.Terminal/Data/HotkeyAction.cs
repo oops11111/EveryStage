@@ -28,13 +28,19 @@ public enum HotkeyAction
     /// the "全局注册" box is ticked in 设置 · 热键 (RegisterHotKey, like the global 急停 key),
     /// app-only otherwise; default Ctrl+B, rebindable like the others.</summary>
     FadeToBlack = 7,
+    /// <summary>切换 Word 编辑器 / 主窗口：Word 实时编辑上屏（或预览）时一键把 WPS/Word 编辑窗口切到
+    /// 前台滚动、编辑，再按一次切回 EveryStage 主窗口。Global when the "全局注册" box is ticked in
+    /// 设置 · 热键 (RegisterHotKey, like the 黑场 key), app-only otherwise; default Ctrl+Shift+W
+    /// (Ctrl+W alone is 关闭文档 in WPS/Word, so it must never be the default), rebindable.</summary>
+    ToggleEditor = 8,
 }
 
 /// <summary>Default key codes (System.Windows.Forms.Keys values, kept as numbers so the settings model
-/// has no WinForms dependency): F12, Esc, Ctrl+Enter, Space, Ctrl+←, Ctrl+→, Ctrl+B.</summary>
+/// has no WinForms dependency): F12, Esc, Ctrl+Enter, Space, Ctrl+←, Ctrl+→, Ctrl+B, Ctrl+Shift+W.</summary>
 public static class HotkeyDefaults
 {
     private const int Control = 0x20000;
+    private const int Shift = 0x10000;
 
     public static readonly IReadOnlyDictionary<HotkeyAction, int> Codes = new Dictionary<HotkeyAction, int>
     {
@@ -45,5 +51,6 @@ public static class HotkeyDefaults
         [HotkeyAction.PreviousItem] = Control | 37,   // Ctrl+←
         [HotkeyAction.NextItem] = Control | 39,       // Ctrl+→
         [HotkeyAction.FadeToBlack] = Control | 66,    // Ctrl+B (DEV-18; global when enabled, rebindable)
+        [HotkeyAction.ToggleEditor] = Control | Shift | 87, // Ctrl+Shift+W (global when enabled, rebindable)
     };
 }

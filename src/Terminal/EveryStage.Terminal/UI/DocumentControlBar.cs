@@ -179,7 +179,7 @@ internal sealed class DocumentControlBar : Panel
                     AddPageBox();
                     break;
                 case DocumentPlaybackMode.WriterLive:
-                    AddButton("打开编辑", "把 WPS/Word 编辑窗口切到前台（在操作员屏幕上编辑）", () => Target?.OpenDocumentEditor(), () => SessionReady);
+                    AddButton("打开编辑", "把 WPS/Word 编辑窗口切到前台（在操作员屏幕上编辑）；热键切换见「设置 · 热键」", () => Target?.OpenDocumentEditor(), () => SessionReady);
                     AddButton("保存", "保存文档", () => RunAsync(Target!.SaveDocumentAsync()), () => SessionReady && Status?.ReadOnly != true);
                     AddButton("另存为", "另存为新文件", SaveAs, () => SessionReady);
                     AddButton("适应宽度", "编辑器按页宽显示", () => RunAsync(Target!.SetWriterPageFitAsync(false)), () => SessionReady);
