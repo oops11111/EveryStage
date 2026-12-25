@@ -190,11 +190,13 @@ internal sealed class MusicBar : Panel
         {
             Set(_title, Path.GetFileName(track), UiForegroundRole.Text);
             string state = _music.IsFadingOut ? " · 淡出中" : _music.IsPaused ? " · 已暂停" : _music.IsDucked ? " · 已压低（大屏视频有声音）" : "";
-            Set(_subtitle, $"{playlist!.Name} · 第 {_music.TrackIndex + 1} / {playlist.Tracks.Count} 首 · {ModeText(playlist.Mode)}{state}", UiForegroundRole.Muted);
+            Set(_subtitle, _music.IsAudioOnlyTrack
+                ? $"仅播放音频 · 视频文件{state}"
+                : $"{playlist!.Name} · 第 {_music.TrackIndex + 1} / {playlist.Tracks.Count} 首 · {ModeText(playlist.Mode)}{state}", UiForegroundRole.Muted);
         }
         bool playing = _music.IsPlaying && !_music.IsPaused;
         if (_playPause.Text != (playing ? "" : "")) _playPause.Text = playing ? "" : "";
-        _previous.Enabled = _next.Enabled = _music.IsPlaying;
+        _previous.Enabled = _next.Enabled = _music.IsPlaying && !_music.IsAudioOnlyTrack;
         _fadeOut.Enabled = _music.IsPlaying && !_music.IsFadingOut;
         var duration = _music.Duration;
         var position = _music.Position;

@@ -144,9 +144,13 @@ public sealed partial class FilesPanel : UserControl
     /// <summary>A plain click on a card: 预览, or the big screen with 「单击即上屏」 (MainWindow decides).</summary>
     public event Action<MediaFile>? FileClicked;
 
-    /// <summary>A file's 画面尺寸/百分比 override was edited and saved — MainWindow re-applies it
+    /// <summary>A file's 画面尺寸 override was edited and saved — MainWindow re-applies it
     /// live when that file (same Id) is on the big screen.</summary>
     public event Action<MediaFile>? FileScaleOverrideChanged;
+
+    /// <summary>「仅播放音频」on a video file: MainWindow plays its audio track on the
+    /// background-music channel, leaving the big screen and the queue untouched.</summary>
+    public event Action<MediaFile>? AudioOnlyPlayRequested;
 
     /// <summary>设置 「单击即上屏」 (MainWindow routes the click to the big screen instead of 预览).</summary>
     public Func<bool>? ClickTakesToAir { get; set; }
@@ -459,19 +463,17 @@ public sealed partial class FilesPanel : UserControl
             completionMenu.DropDownOpening += (_, _) => option.Checked = _contextFile?.OnCompletion == action;
         }
         menu.Items.Add(completionMenu);
-        // 画面尺寸/百分比 (video/image only): per-file override, null follows the global setting.
-        // Filled when the submenu opens so the check mark reads the right-clicked file's values.
+        // 画面尺寸 (video/image only): per-file override, null follows the global setting.
+        // Filled when the submenu opens so the check mark reads the right-clicked file's value.
         var scaleModeItem = new ToolStripMenuItem("画面尺寸");
         scaleModeItem.DropDownItems.Add(new ToolStripMenuItem("(placeholder)"));
-        scaleModeItem.DropDownOpening += (_, _) => FillScaleMenu(scaleModeItem, percent: false);
+        scaleModeItem.DropDownOpening += (_, _) => FillScaleMenu(scaleModeItem);
         menu.Items.Add(scaleModeItem);
-        var scalePercentItem = new ToolStripMenuItem("画面百分比");
-        scalePercentItem.DropDownItems.Add(new ToolStripMenuItem("(placeholder)"));
-        scalePercentItem.DropDownOpening += (_, _) => FillScaleMenu(scalePercentItem, percent: true);
-        menu.Items.Add(scalePercentItem);
-        menu.Items.Add("循环播放", null, (_, _) => SetCompletionAndPlay(CompletionAction.Loop));
-        menu.Items.Add("播完切黑", null, (_, _) => SetCompletionAndPlay(CompletionAction.BlackScreen));
-        menu.Items.Add("播完回主 KV", null, (_, _) => SetCompletionAndPlay(CompletionAction.MainKeyVisual));
+        // 仅播放音频 (video only): an action, not a setting — plays the audio track on the
+        // background-music channel right away.
+        var audioOnlyItem = new ToolStripMenuItem("仅播放音频");
+        audioOnlyItem.Click += (_, _) => { if (_contextFile is { } file) AudioOnlyPlayRequested?.Invoke(file); };
+        menu.Items.Add(audioOnlyItem);
         menu.Items.Add("顺序播放", null, (_, _) => StartSequentialPlayback());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("停止预览", null, (_, _) => PlaybackStopRequested?.Invoke());
@@ -494,7 +496,7 @@ public sealed partial class FilesPanel : UserControl
             stopOutputItem.Enabled = IsProgramLive?.Invoke() == true;
             documentSettingsItem.Enabled = _contextFile?.Kind == MediaKind.Document;
             scaleModeItem.Enabled = ProgramSize.AppliesTo(_contextFile);
-            scalePercentItem.Enabled = ProgramSize.AppliesTo(_contextFile);
+            audioOnlyItem.Enabled = _contextFile?.Kind == MediaKind.Video;
             menu.BackColor = ModernUi.Surface;
             menu.ForeColor = ModernUi.Text;
             foreach (ToolStripItem item in menu.Items)
@@ -567,12 +569,6 @@ public sealed partial class FilesPanel : UserControl
         Refresh_();
     }
 
-    private void SetCompletionAndPlay(CompletionAction action)
-    {
-        if (_contextFile is { } file && SaveCompletion(file, action))
-            FilePlayRequested?.Invoke(file);
-    }
-
     internal void ChangeFileCompletion(MediaFile file)
     {
         var next = file.OnCompletion switch
@@ -605,16 +601,13 @@ public sealed partial class FilesPanel : UserControl
         return true;
     }
 
-    /// <summary>Fills one 画面尺寸/百分比 submenu for the right-clicked file at open time.</summary>
-    private void FillScaleMenu(ToolStripMenuItem parent, bool percent)
+    /// <summary>Fills the 画面尺寸 submenu for the right-clicked file at open time.</summary>
+    private void FillScaleMenu(ToolStripMenuItem parent)
     {
         parent.DropDownItems.Clear();
         if (_contextFile is not { } file) return;
-        var built = percent
-            ? ProgramSizeMenu.PercentItem(file.ScalePercentOverride, includeFollow: true,
-                value => SaveScaleOverride(file, file.ScaleModeOverride, value))
-            : ProgramSizeMenu.ModeItem(file.ScaleModeOverride, includeFollow: true,
-                value => SaveScaleOverride(file, value, file.ScalePercentOverride));
+        var built = ProgramSizeMenu.ModeItem(file.ScaleModeOverride, includeFollow: true,
+            value => SaveScaleOverride(file, value));
         while (built.DropDownItems.Count > 0)
         {
             var item = built.DropDownItems[0];
@@ -624,29 +617,23 @@ public sealed partial class FilesPanel : UserControl
     }
 
     /// <summary>SaveCompletion's shape for the picture-size override: set, save, roll back and
-    /// say so on failure, log per property, then let MainWindow re-apply it live if this file
-    /// is the one on the big screen.</summary>
-    private void SaveScaleOverride(MediaFile file, ProgramVideoMode? mode, int? percent)
+    /// say so on failure, log, then let MainWindow re-apply it live if this file is the one on
+    /// the big screen.</summary>
+    private void SaveScaleOverride(MediaFile file, ProgramVideoMode? mode)
     {
-        if (file.ScaleModeOverride == mode && file.ScalePercentOverride == percent) return;
-        var (oldMode, oldPercent) = (file.ScaleModeOverride, file.ScalePercentOverride);
+        if (file.ScaleModeOverride == mode) return;
+        var oldMode = file.ScaleModeOverride;
         file.ScaleModeOverride = mode;
-        file.ScalePercentOverride = percent;
         try { _library.Save(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             file.ScaleModeOverride = oldMode;
-            file.ScalePercentOverride = oldPercent;
             MessageBox.Show(this, $"无法保存画面尺寸：{DataDirectory.Describe(ex)}", "保存失败",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        if (oldMode != mode)
-            _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScaleModeOverride),
-                oldMode?.ToString(), mode?.ToString());
-        if (oldPercent != percent)
-            _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScalePercentOverride),
-                oldPercent?.ToString(), percent?.ToString());
+        _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScaleModeOverride),
+            oldMode?.ToString(), mode?.ToString());
         FileScaleOverrideChanged?.Invoke(file);
     }
 

@@ -30,6 +30,7 @@ public sealed class MusicChannel : IDisposable
     private bool _fadingOut;
     private volatile bool _disposed;
     private int _generation;             // bumps on every Play/Stop, so stale completions are ignored
+    private string? _audioOnlyTrack;     // 「仅播放音频」: a video file's audio track, outside any playlist
     private (string Track, TimeSpan Position, int Generation)? _waitingAudioOutput;
 
     public MusicChannel(MusicLibraryStore store, SettingsStore? settingsStore = null)
@@ -58,7 +59,11 @@ public sealed class MusicChannel : IDisposable
 
     public Playlist? Playlist { get; private set; }
     public int TrackIndex { get; private set; } = -1;
-    public string? CurrentTrack => Playlist != null && TrackIndex >= 0 && TrackIndex < Playlist.Tracks.Count ? Playlist.Tracks[TrackIndex] : null;
+    public string? CurrentTrack => _audioOnlyTrack
+        ?? (Playlist != null && TrackIndex >= 0 && TrackIndex < Playlist.Tracks.Count ? Playlist.Tracks[TrackIndex] : null);
+
+    /// <summary>True while a 「仅播放音频」 video track (not a playlist song) is loaded.</summary>
+    public bool IsAudioOnlyTrack => _audioOnlyTrack != null;
     public bool IsPlaying { get; private set; }
     public bool IsPaused => _audio.IsPaused;
     public bool IsDucked => _duck < 0.999;
@@ -83,9 +88,45 @@ public sealed class MusicChannel : IDisposable
     /// <summary>Starts <paramref name="playlist"/> at <paramref name="index"/> (and makes it current).</summary>
     public void Play(Playlist playlist, int index = 0)
     {
+        _audioOnlyTrack = null;
         Library.CurrentPlaylistId = playlist.Id;
         Playlist = playlist;
         PlayTrack(index);
+    }
+
+    /// <summary>「仅播放音频」: plays one file's audio track (a video file's — the decoder only
+    /// ever selects the audio stream) on this channel, replacing whatever music was playing,
+    /// exactly like picking a song. Not part of any playlist: the music bar shows it with its
+    /// progress/pause/volume, 上一首/下一首 do nothing, and it stops at the end instead of
+    /// advancing. Returns the failure in words (no audio track, unreadable file…) or null on
+    /// success; on failure nothing is left in a playing state.</summary>
+    public string? PlayAudioOnlyTrack(string path)
+    {
+        _generation++;
+        _waitingAudioOutput = null;
+        _audioOnlyTrack = path;
+        _fadingOut = false;
+        _fadeOut = 1.0;
+        ApplyVolume();
+        try
+        {
+            _audio.Play(path, TrackFade);
+            IsPlaying = true;
+            LastError = null;
+            Changed?.Invoke();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            if (ex is EveryStage.Rendering.Decode.MediaOpenException { Stage: EveryStage.Rendering.Decode.MediaFailureStage.Render })
+                _waitingAudioOutput = (path, TimeSpan.Zero, _generation);
+            else
+                _audioOnlyTrack = null;
+            IsPlaying = false;
+            LastError = $"无法仅播放音频 {Path.GetFileName(path)}：{ex.Message}";
+            Changed?.Invoke();
+            return LastError;
+        }
     }
 
     /// <summary>⏯: pause / resume, or start the current playlist when nothing plays.</summary>
@@ -102,12 +143,19 @@ public sealed class MusicChannel : IDisposable
 
     public void Next()
     {
+        if (_audioOnlyTrack != null) return; // a lone 仅播放音频 track has no next song
         if (Playlist is not { Tracks.Count: > 0 } playlist) return;
         PlayTrack(Playlist.Mode == PlaylistMode.Shuffle ? RandomOtherIndex(playlist) : (TrackIndex + 1) % playlist.Tracks.Count);
     }
 
     public void Previous()
     {
+        if (_audioOnlyTrack != null)
+        {
+            // Same >3 s rule as a song: restart the track; earlier than that there is no previous.
+            if (Position > TimeSpan.FromSeconds(3)) PlayAudioOnlyTrack(_audioOnlyTrack);
+            return;
+        }
         if (Playlist is not { Tracks.Count: > 0 } playlist) return;
         // Like most players: more than 3 s in, ⏮ restarts the track.
         if (Position > TimeSpan.FromSeconds(3)) { PlayTrack(TrackIndex); return; }
@@ -136,6 +184,7 @@ public sealed class MusicChannel : IDisposable
     {
         _generation++;
         _waitingAudioOutput = null;
+        _audioOnlyTrack = null;
         _audio.Stop();
         IsPlaying = false;
         _fadingOut = false;
@@ -160,6 +209,12 @@ public sealed class MusicChannel : IDisposable
 
     public void PlaylistsEdited()
     {
+        if (_audioOnlyTrack != null)
+        {
+            // A 仅播放音频 track is not playlist content; editing playlists never stops it.
+            Changed?.Invoke();
+            return;
+        }
         if (Playlist != null && !Library.Playlists.Contains(Playlist))
         {
             Stop();
@@ -199,6 +254,7 @@ public sealed class MusicChannel : IDisposable
 
     private void OnTrackCompleted()
     {
+        if (_audioOnlyTrack != null) { Stop(); return; } // a lone track ends; nothing advances
         if (!IsPlaying || Playlist is not { } playlist) return;
         switch (playlist.Mode)
         {
@@ -221,6 +277,7 @@ public sealed class MusicChannel : IDisposable
         if (ex.Data.Contains("AudioOutputLost") && CurrentTrack is { } track)
             _waitingAudioOutput = (track, interruptedPosition, _generation);
         LastError = $"播放中断：{ex.Message}";
+        if (_waitingAudioOutput == null) _audioOnlyTrack = null;
         IsPlaying = false;
         Changed?.Invoke();
     }

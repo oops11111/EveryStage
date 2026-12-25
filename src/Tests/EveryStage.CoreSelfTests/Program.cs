@@ -1142,60 +1142,53 @@ async Task RunAsync(string name, Func<Task<(bool Success, string? FailureReason)
 
 (bool, string?) TestProgramSize()
 {
-    var global = new AppSettings { ProgramVideoScaleMode = ProgramVideoMode.Fill, ProgramVideoScalePercent = 80 };
+    var global = new AppSettings { ProgramVideoScaleMode = ProgramVideoMode.Fill };
     var follow = new MediaFile { SourcePath = "a.mp4", Kind = MediaKind.Video };
-    if (ProgramSize.Effective(follow, global) != (ProgramVideoMode.Fill, 80))
-        return (false, "A file without overrides must follow the global size.");
-    if (ProgramSize.Effective(null, global) != (ProgramVideoMode.Fill, 80))
+    if (ProgramSize.Effective(follow, global) != ProgramVideoMode.Fill)
+        return (false, "A file without an override must follow the global size.");
+    if (ProgramSize.Effective(null, global) != ProgramVideoMode.Fill)
         return (false, "No file must resolve to the global size.");
     if (ProgramSize.HasOverride(follow)) return (false, "An unset file must not report an override.");
 
-    // Each dimension falls back independently: mode pinned, percent follows (and vice versa).
-    var modeOnly = new MediaFile { SourcePath = "b.png", Kind = MediaKind.Image, ScaleModeOverride = ProgramVideoMode.Stretch };
-    if (ProgramSize.Effective(modeOnly, global) != (ProgramVideoMode.Stretch, 80))
-        return (false, "A mode-only override must win the mode and follow the global percent.");
-    var percentOnly = new MediaFile { SourcePath = "c.mp4", Kind = MediaKind.Video, ScalePercentOverride = 60 };
-    if (ProgramSize.Effective(percentOnly, global) != (ProgramVideoMode.Fill, 60))
-        return (false, "A percent-only override must win the percent and follow the global mode.");
-    if (!ProgramSize.HasOverride(modeOnly) || !ProgramSize.HasOverride(percentOnly))
-        return (false, "A pinned dimension must report an override.");
+    var pinned = new MediaFile { SourcePath = "b.png", Kind = MediaKind.Image, ScaleModeOverride = ProgramVideoMode.Stretch };
+    if (ProgramSize.Effective(pinned, global) != ProgramVideoMode.Stretch || !ProgramSize.HasOverride(pinned))
+        return (false, "A pinned mode must win over the global and report an override.");
 
-    // Hand-edited percents clamp into 50–100 instead of breaking the picture.
-    var wild = new MediaFile { SourcePath = "d.mp4", Kind = MediaKind.Video, ScalePercentOverride = 200 };
-    if (ProgramSize.Effective(wild, global).Percent != 100) return (false, "Percent above 100 must clamp to 100.");
-    wild.ScalePercentOverride = 10;
-    if (ProgramSize.Effective(wild, global).Percent != 50) return (false, "Percent below 50 must clamp to 50.");
-
-    if (!ProgramSize.AppliesTo(follow) || !ProgramSize.AppliesTo(modeOnly)
+    if (!ProgramSize.AppliesTo(follow) || !ProgramSize.AppliesTo(pinned)
         || ProgramSize.AppliesTo(new MediaFile { SourcePath = "e.pdf", Kind = MediaKind.Document })
         || ProgramSize.AppliesTo(new MediaFile { SourcePath = "f.mp3", Kind = MediaKind.Audio })
         || ProgramSize.AppliesTo(null))
         return (false, "Picture size must apply to video/image only.");
 
     // Clone carries the override (library → activity copies keep their size).
-    var clone = modeOnly.Clone();
-    if (clone.ScaleModeOverride != ProgramVideoMode.Stretch || clone.ScalePercentOverride != null)
+    var clone = pinned.Clone();
+    if (clone.ScaleModeOverride != ProgramVideoMode.Stretch)
         return (false, "Clone must copy the picture-size override.");
 
-    // JSON round trip with the stores' options (enum as string), and old JSON without the
-    // fields loading as 跟随全局.
+    // JSON round trip with the stores' options (enum as string); legacy JSON without the
+    // field loads as 跟随全局， and legacy percent keys (removed 2026-12-25) are ignored
+    // rather than failing the load.
     var options = new System.Text.Json.JsonSerializerOptions
     {
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
     };
     var saved = new MediaFile
     {
-        SourcePath = "g.png", Kind = MediaKind.Image,
-        ScaleModeOverride = ProgramVideoMode.Fill, ScalePercentOverride = 70,
+        SourcePath = "j.mp4", Kind = MediaKind.Video,
+        ScaleModeOverride = ProgramVideoMode.Fill,
     };
     var loaded = System.Text.Json.JsonSerializer.Deserialize<MediaFile>(
         System.Text.Json.JsonSerializer.Serialize(saved, options), options);
-    if (loaded?.ScaleModeOverride != ProgramVideoMode.Fill || loaded.ScalePercentOverride != 70)
+    if (loaded?.ScaleModeOverride != ProgramVideoMode.Fill)
         return (false, "Picture-size override did not survive a JSON round trip.");
     var legacy = System.Text.Json.JsonSerializer.Deserialize<MediaFile>(
-        "{\"SourcePath\":\"h.mp4\",\"Kind\":\"Video\"}", options);
-    if (legacy == null || legacy.ScaleModeOverride != null || legacy.ScalePercentOverride != null)
-        return (false, "Legacy JSON without size fields must load as follow-global.");
+        "{\"SourcePath\":\"k.mp4\",\"Kind\":\"Video\",\"ScalePercentOverride\":70}", options);
+    if (legacy == null || legacy.ScaleModeOverride != null)
+        return (false, "Legacy JSON must load as follow-global with the percent key ignored.");
+    var legacySettings = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(
+        "{\"ProgramVideoScaleMode\":\"Fill\",\"ProgramVideoScalePercent\":75}", options);
+    if (legacySettings?.ProgramVideoScaleMode != ProgramVideoMode.Fill)
+        return (false, "Legacy settings.json percent key must be ignored, mode kept.");
     return (true, null);
 }
 

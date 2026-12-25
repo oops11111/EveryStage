@@ -451,16 +451,17 @@ internal static class DocumentTests
             var combo = Descendants(panel).OfType<ComboBox>().Single(c => c.AccessibleName == "音频输出设备");
             Require(combo.SelectedItem?.ToString() == "模拟输出" && settings.Current.AudioOutputDeviceId == "mock-endpoint",
                 "Device refresh lost the persisted output");
-            var sizeInput = Descendants(panel).OfType<NumericUpDown>().Single(c => c.AccessibleName == "大屏画面缩放百分比");
-            var suffix = sizeInput.Parent!.Controls.OfType<Label>().Single(l => l.Text == "%");
-            var viewport = (ScrollableControl)sizeInput.Parent.Parent!.Parent!;
+            var sizeMode = Descendants(panel).OfType<ComboBox>().Single(c => c.AccessibleName == "大屏画面缩放模式");
+            Require(!Descendants(panel).OfType<NumericUpDown>().Any(c => c.AccessibleName == "大屏画面缩放百分比"),
+                "Picture-size percent control must be gone");
+            var viewport = (ScrollableControl)sizeMode.Parent!.Parent!.Parent!;
             foreach (int width in new[] { 552, 488, 792, 552 })
             {
                 panel.Width = width;
                 panel.PerformLayout();
                 Require(!viewport.HorizontalScroll.Visible &&
-                    viewport.ClientRectangle.Contains(viewport.RectangleToClient(suffix.RectangleToScreen(suffix.ClientRectangle))),
-                    $"Video size percentage clipped at {width}");
+                    viewport.ClientRectangle.Contains(viewport.RectangleToClient(sizeMode.RectangleToScreen(sizeMode.ClientRectangle))),
+                    $"Video size mode clipped at {width}");
             }
             Console.WriteLine("PASS: Appearance skips device enumeration, Output coalesces scans and preserves selection");
 
@@ -489,11 +490,10 @@ internal static class DocumentTests
             TestOutputControls();
             var outputSettings = settings.Current.Clone();
             outputSettings.MasterVolumePercent = 35;
-            outputSettings.ProgramVideoScalePercent = 75;
             outputSettings.ProgramVideoScaleMode = ProgramVideoMode.Fill;
             settings.Save(outputSettings);
             var restored = new SettingsStore(Path.Combine(root, "settings.json")).Current;
-            Require(restored.MasterVolumePercent == 35 && restored.ProgramVideoScalePercent == 75 &&
+            Require(restored.MasterVolumePercent == 35 &&
                 restored.ProgramVideoScaleMode == ProgramVideoMode.Fill, "Output settings did not persist.");
         }
         finally
@@ -547,12 +547,12 @@ internal static class DocumentTests
 
     private static void TestOutputControls()
     {
-        foreach (var (mode, percent, x, y, width, height) in new[] {
-            (EveryStage.Rendering.VideoScaleMode.Fit, 80, 40, 60, 320, 180),
-            (EveryStage.Rendering.VideoScaleMode.Fill, 80, 40, 30, 320, 240),
-            (EveryStage.Rendering.VideoScaleMode.Stretch, 50, 100, 75, 200, 150) })
+        foreach (var (mode, x, y, width, height) in new[] {
+            (EveryStage.Rendering.VideoScaleMode.Fit, 0, 37, 400, 225),
+            (EveryStage.Rendering.VideoScaleMode.Fill, 0, 0, 400, 300),
+            (EveryStage.Rendering.VideoScaleMode.Stretch, 0, 0, 400, 300) })
         {
-            var (src, dst) = EveryStage.Rendering.SwapChainPresenter.ComputeRects(mode, 1920, 1080, 400, 300, percent);
+            var (src, dst) = EveryStage.Rendering.SwapChainPresenter.ComputeRects(mode, 1920, 1080, 400, 300);
             Require((dst.Left, dst.Top, dst.Width, dst.Height) == (x, y, width, height)
                 && src.Width == (mode == EveryStage.Rendering.VideoScaleMode.Fill ? 1440 : 1920), "Incorrect scaled video rectangle");
         }
@@ -563,7 +563,7 @@ internal static class DocumentTests
         Require(bytes.SequenceEqual(new byte[] { 1, 2, 0, 16, 0, 240, 3, 4 }), "PCM gain or offset incorrect");
         gain.Invoke(null, [bytes, 2, 4, 1f, 0f]);
         Require(bytes.SequenceEqual(new byte[] { 1, 2, 0, 0, 0, 0, 3, 4 }), "Master mute did not zero just the requested region");
-        Console.WriteLine("PASS: centered video scaling and master gain with simulated PCM");
+        Console.WriteLine("PASS: video scaling rectangles and master gain with simulated PCM");
     }
 
     private static void TestAudioOutputSettings(string directory)

@@ -83,20 +83,15 @@ public sealed class VideoSurface : IDisposable
         Presenter = new SwapChainPresenter(Gpu, hostHandle, width, height, waitForFrame: true);
     }
 
-    /// <summary>Setting a mode alone restores full size, including when a cast takes over Program.</summary>
     public VideoScaleMode ScaleMode
     {
         get { lock (_lock) return Presenter.ScaleMode; }
-        set => SetVideoSize(value, 100);
+        set => SetVideoSize(value);
     }
 
-    public void SetVideoSize(VideoScaleMode mode, int percent)
+    public void SetVideoSize(VideoScaleMode mode)
     {
-        lock (_lock)
-        {
-            Presenter.ScaleMode = mode;
-            Presenter.ScalePercent = Math.Clamp(percent, 50, 100);
-        }
+        lock (_lock) Presenter.ScaleMode = mode;
     }
 
     /// <summary>Auto for local media; BT.601 for device casts (how the Caster converts to NV12).</summary>

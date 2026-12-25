@@ -276,23 +276,23 @@ public sealed partial class PlaybackEngine : IDisposable
             _videoScaleMode = value;
             // Only while local video is on screen: the Program surface is shared with device cast
             // mirroring, which keeps its own (Stretch) mode.
-            if (_currentFile?.Kind == MediaKind.Video && _videoSurface != null) _videoSurface.SetVideoSize(value, _videoScalePercent);
+            if (_currentFile?.Kind == MediaKind.Video && _videoSurface != null) _videoSurface.SetVideoSize(value);
         }
     }
 
     /// <summary>Position of the current audio/video file (zero for images/documents).</summary>
-    public TimeSpan Position => _currentFile?.Kind switch
+    public TimeSpan Position => _currentFile switch
     {
-        MediaKind.Video => _videoController?.Position ?? TimeSpan.Zero,
-        MediaKind.Audio => _audioController?.CurrentPosition ?? TimeSpan.Zero,
+        { Kind: MediaKind.Video } => _videoController?.Position ?? TimeSpan.Zero,
+        { Kind: MediaKind.Audio } => _audioController?.CurrentPosition ?? TimeSpan.Zero,
         _ => TimeSpan.Zero,
     };
 
     /// <summary>Duration of the current audio/video file when known.</summary>
-    public TimeSpan? Duration => _currentFile?.Kind switch
+    public TimeSpan? Duration => _currentFile switch
     {
-        MediaKind.Video => _videoController?.Duration,
-        MediaKind.Audio => _audioController?.TotalDuration,
+        { Kind: MediaKind.Video } => _videoController?.Duration,
+        { Kind: MediaKind.Audio } => _audioController?.TotalDuration,
         _ => null,
     };
 
@@ -488,7 +488,7 @@ public sealed partial class PlaybackEngine : IDisposable
         StopWaveformTimer();
         _output.ShowImageSurface();
         _output.ContentSurface.SetFrame(null);
-        RefreshProgramSize(); // nothing on air: surfaces back to 适应/100 (cast-owned ones untouched)
+        RefreshProgramSize(); // nothing on air: surfaces back to 适应 (cast-owned ones untouched)
         ReleaseDocumentNow();
         _lastDirectPage = null;
         LastError = null;
@@ -769,7 +769,7 @@ public sealed partial class PlaybackEngine : IDisposable
         if (Channel == PlaybackChannel.Program) LocalPlaybackStarting?.Invoke();
 
         _currentFile = file;
-        // 画面尺寸 for this item (file override ?? global; documents/audio forced 适应/100)
+        // 画面尺寸 for this item (file override ?? global; documents/audio forced 适应）
         // before any surface below shows it — also the re-apply point when local content
         // returns after a device cast owned the surfaces.
         RefreshProgramSize();
@@ -817,7 +817,7 @@ public sealed partial class PlaybackEngine : IDisposable
                     VideoController.Muted = _muted;
                     // Local media keeps its aspect ratio (Fit/Fill); device cast mirroring on the shared
                     // Program surface sets Stretch when it starts.
-                    _videoSurface!.SetVideoSize(_videoScaleMode, _videoScalePercent);
+                    _videoSurface!.SetVideoSize(_videoScaleMode);
                     _videoSurface.ColorMatrix = EveryStage.Rendering.VideoColorMatrix.Auto; // a cast may have left BT.601
                     // Stopping the previous video stays on this thread (Play() used to do it first):
                     // its bounded join is normally fast — the 2 s BoundedJoin ceiling is only the

@@ -81,7 +81,6 @@ public sealed class SwapChainPresenter : IDisposable
 
     /// <summary>Applied on every <see cref="PresentFrame"/>; safe to change between frames.</summary>
     public VideoScaleMode ScaleMode { get; set; } = VideoScaleMode.Stretch;
-    public int ScalePercent { get; set; } = 100;
 
     public SwapChainPresenter(D3D11Device gpu, IntPtr hwnd, int width, int height, bool waitForFrame = false)
     {
@@ -225,7 +224,7 @@ public sealed class SwapChainPresenter : IDisposable
             InputSurface = inputView,
         };
 
-        var (sourceRect, destRect) = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight, ScalePercent);
+        var (sourceRect, destRect) = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight);
         // FlipDiscard gives no guarantee about prior contents. Clear each bordered frame
         // before the blit, without presenting an intermediate black frame. Leave Preview alone.
         if (ScaleMode != VideoScaleMode.FitWidth && (destRect.Width < _outputWidth || destRect.Height < _outputHeight))
@@ -334,19 +333,6 @@ public sealed class SwapChainPresenter : IDisposable
         {
             _brightnessRange = null;
         }
-    }
-
-    /// <summary>Scale the final picture about the output center, keeping the Fill crop fixed.</summary>
-    public static (RectI Source, RectI Dest) ComputeRects(VideoScaleMode mode, int frameWidth, int frameHeight, int outputWidth, int outputHeight, int scalePercent)
-    {
-        var (source, dest) = ComputeRects(mode, frameWidth, frameHeight, outputWidth, outputHeight);
-        if (scalePercent >= 100 || frameWidth <= 0 || frameHeight <= 0 || outputWidth <= 0 || outputHeight <= 0)
-            return (source, dest);
-
-        double factor = Math.Max(50, scalePercent) / 100.0;
-        int w = Math.Max(1, (int)Math.Round(dest.Width * factor));
-        int h = Math.Max(1, (int)Math.Round(dest.Height * factor));
-        return (source, new RectI((outputWidth - w) / 2, (outputHeight - h) / 2, w, h));
     }
 
     /// <summary>Source/destination rectangles for <paramref name="mode"/>. Pure and public so the

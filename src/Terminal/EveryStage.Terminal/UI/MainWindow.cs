@@ -311,7 +311,7 @@ public sealed class MainWindow : GradientForm
         {
             var current = _settingsStore.Current;
             var onAir = _stateMachine.Source == ProgramSource.LocalMedia ? _playback?.CurrentFile : null;
-            return (current.ProgramVideoScaleMode, current.ProgramVideoScalePercent,
+            return (current.ProgramVideoScaleMode,
                 ProgramSize.AppliesTo(onAir) && ProgramSize.HasOverride(onAir));
         };
         _previewDock.ProgramSizeChangeRequested += SaveProgramSize;
@@ -341,6 +341,7 @@ public sealed class MainWindow : GradientForm
         // and this matches StopProgramOutput's "both windows stop" rule. (The FL-05 fallback
         // re-mounts the idle splash in both windows afterwards.)
         _filesPanel.FileScaleOverrideChanged += file => _playback?.RefreshProgramSize(file);
+        _filesPanel.AudioOnlyPlayRequested += PlayAudioOnlyAsMusic;
         _filesPanel.PlaybackStopRequested += () => { _preview.Stop(); _preview2.Stop(); };
         _filesPanel.StopProgramRequested += StopProgramOutput;
         _filesPanel.IsProgramLive = () => _stateMachine.State == OutputState.Active;
@@ -399,6 +400,7 @@ public sealed class MainWindow : GradientForm
         };
         _activitiesPanel.RunRequested += RunActivityItem;
         _activitiesPanel.FileScaleOverrideChanged += file => _playback?.RefreshProgramSize(file);
+        _activitiesPanel.AudioOnlyPlayRequested += PlayAudioOnlyAsMusic;
         _activitiesPanel.ClickTakesToAir = () => _settingsStore.Current.ClickTakesToAir;
         _activitiesPanel.PreviewRequested = PreviewActivityItem;
         _activitiesPanel.CheckNextPreview = CheckNextActivityPreview;
@@ -1390,16 +1392,24 @@ public sealed class MainWindow : GradientForm
         }
     }
 
-    /// <summary>PGM right-click 画面尺寸/百分比 pick: persisted as the global setting (the same
-    /// values 设置 · 输出与播放 edits); saving raises SettingsChanged, which re-applies the size
-    /// to the on-air video/image at once. A file with its own override is unaffected.</summary>
-    private void SaveProgramSize(ProgramVideoMode? mode, int? percent)
+    /// <summary>「仅播放音频」: the video file's audio track plays on the background-music
+    /// channel (replacing whatever music was playing, progress/pause/volume on the music
+    /// bar); the big screen and the playback queue are untouched. No audio track — or any
+    /// open failure — is a toast, and the music bar never enters a fake playing state.</summary>
+    private void PlayAudioOnlyAsMusic(MediaFile file)
     {
+        if (_music.PlayAudioOnlyTrack(file.SourcePath) is { } error)
+            _toastStack.Show(error, ToastSeverity.Warning);
+    }
+
+    /// <summary>PGM right-click 画面尺寸 pick: persisted as the global setting (the same value
+    /// 设置 · 输出与播放 edits); saving raises SettingsChanged, which re-applies the size to
+    /// the on-air video/image at once. A file with its own override is unaffected.</summary>
+    private void SaveProgramSize(ProgramVideoMode mode)
+    {
+        if (mode == _settingsStore.Current.ProgramVideoScaleMode) return;
         var updated = _settingsStore.Current.Clone();
-        if (mode is { } newMode) updated.ProgramVideoScaleMode = newMode;
-        if (percent is { } newPercent) updated.ProgramVideoScalePercent = newPercent;
-        if (updated.ProgramVideoScaleMode == _settingsStore.Current.ProgramVideoScaleMode
-            && updated.ProgramVideoScalePercent == _settingsStore.Current.ProgramVideoScalePercent) return;
+        updated.ProgramVideoScaleMode = mode;
         try { _settingsStore.Save(updated); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

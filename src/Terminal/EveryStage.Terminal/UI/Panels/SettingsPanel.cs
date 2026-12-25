@@ -29,7 +29,6 @@ public sealed class SettingsPanel : UserControl
     private readonly CheckBox _castSwitchDefaultCheckbox;
     private readonly ComboBox _monitorComboBox;
     private readonly ComboBox _programVideoMode;
-    private readonly NumericUpDown _programVideoPercent;
     private readonly ComboBox _audioOutputComboBox;
     private bool _refreshingAudioOutputs;
     private readonly CheckBox _defaultStayDurationEnabledCheckbox;
@@ -206,13 +205,8 @@ public sealed class SettingsPanel : UserControl
         _programVideoMode.Items.AddRange(new object[] { "适应 (Fit)", "填充 (Fill)", "拉伸 (Stretch)" });
         _programVideoMode.SelectedIndex = (int)settings.ProgramVideoScaleMode;
         ModernUi.StyleComboBox(_programVideoMode);
-        _programVideoPercent = new NumericUpDown
-        {
-            Minimum = 50, Maximum = 100, Width = 70, Value = settings.ProgramVideoScalePercent, AccessibleName = "大屏画面缩放百分比"
-        };
-        output.AddRow("大屏画面尺寸", "大屏本地视频与图片的全局尺寸；文件右键可给单个文件单独设置，文件级优先。适应保留完整画面，填充会裁剪，拉伸会改变宽高比。画面居中显示，缩小后四周留黑。播出窗右键也可实时切换。",
-            "下一帧生效", UiForegroundRole.Accent, _programVideoMode, _programVideoPercent,
-            ModernUi.SetForegroundRole(new Label { Text = "%", AutoSize = true }, UiForegroundRole.Muted));
+        output.AddRow("大屏画面尺寸", "大屏本地视频与图片的全局尺寸；文件右键可给单个文件单独设置，文件级优先。适应保留完整画面，填充会裁剪，拉伸会改变宽高比。播出窗右键也可实时切换。",
+            "下一帧生效", UiForegroundRole.Accent, _programVideoMode);
         _castClick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, AccessibleName = "投屏键" };
         _castClick.Items.AddRange(new object[] { "双击（默认）", "单击" });
         _castClick.SelectedIndex = settings.ClickTakesToAir ? 1 : 0;
@@ -543,8 +537,6 @@ public sealed class SettingsPanel : UserControl
         };
         _programVideoMode.SelectedIndexChanged += (_, _) =>
             Commit(s => s.ProgramVideoScaleMode = (ProgramVideoMode)_programVideoMode.SelectedIndex, "大屏画面缩放模式");
-        _programVideoPercent.ValueChanged += (_, _) =>
-            Commit(s => s.ProgramVideoScalePercent = (int)_programVideoPercent.Value, "大屏画面尺寸");
         _defaultStayDurationEnabledCheckbox.CheckedChanged += (_, _) => CommitStayDuration();
         _defaultStayDurationSeconds.ValueChanged += (_, _) => CommitStayDuration();
         _completionComboBox.SelectedIndexChanged += (_, _) =>
@@ -636,7 +628,6 @@ public sealed class SettingsPanel : UserControl
             _castSwitchDefaultCheckbox.Checked = settings.CastSwitchDefaultOn;
             PopulateMonitorComboBox(settings.PreferredMonitorDeviceName);
             _programVideoMode.SelectedIndex = (int)settings.ProgramVideoScaleMode;
-            _programVideoPercent.Value = settings.ProgramVideoScalePercent;
             PopulateAudioOutputs(settings.AudioOutputDeviceId);
             _defaultStayDurationEnabledCheckbox.Checked = settings.DefaultStayDurationSeconds.HasValue;
             _defaultStayDurationSeconds.Value = Math.Clamp(settings.DefaultStayDurationSeconds ?? 10, 1, 3600);

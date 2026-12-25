@@ -69,7 +69,6 @@ public sealed class AppSettings
     }
 
     private ProgramVideoMode _programVideoScaleMode = ProgramVideoMode.Fit;
-    private int _programVideoScalePercent = 100;
 
     /// <summary>Global big-screen picture size （大屏画面尺寸） for local video and image. A file's
     /// own override wins (see <see cref="ProgramSize"/>); Preview and device casts have their own
@@ -78,12 +77,6 @@ public sealed class AppSettings
     {
         get => _programVideoScaleMode;
         set => _programVideoScaleMode = Enum.IsDefined(value) ? value : ProgramVideoMode.Fit;
-    }
-
-    public int ProgramVideoScalePercent
-    {
-        get => _programVideoScalePercent;
-        set => _programVideoScalePercent = Math.Clamp(value, 50, 100);
     }
 
     /// <summary>Windows render endpoint ID; null follows the system default for newly opened audio.</summary>

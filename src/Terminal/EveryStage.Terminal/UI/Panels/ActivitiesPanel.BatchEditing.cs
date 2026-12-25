@@ -160,45 +160,44 @@ public sealed partial class ActivitiesPanel
         }
     }
 
-    /// <summary>Fills one 画面尺寸/百分比 submenu for the selected file at open time — the
-    /// FillTransitionMenu shape: set, TrySave (which reloads and says so on failure), log per
-    /// property, then let MainWindow re-apply it live if this file is on the big screen.
+    /// <summary>Fills the 画面尺寸 submenu for the selected file at open time — the
+    /// FillTransitionMenu shape: set, TrySave (which reloads and says so on failure), log,
+    /// then let MainWindow re-apply it live if this file is on the big screen.
     /// Deliberately not DetailEditLocked: changing the size of the on-air item is the point.</summary>
-    private void FillScaleMenu(ToolStripMenuItem parent, bool percent)
+    private void FillScaleMenu(ToolStripMenuItem parent)
     {
         parent.DropDownItems.Clear();
         if (GetSelection() is not (_, _, { } file)) return;
-        void Apply(ProgramVideoMode? mode, int? scalePercent)
+        void Apply(ProgramVideoMode? mode)
         {
-            if (file.ScaleModeOverride == mode && file.ScalePercentOverride == scalePercent) return;
-            var (oldMode, oldPercent) = (file.ScaleModeOverride, file.ScalePercentOverride);
+            if (file.ScaleModeOverride == mode) return;
+            var oldMode = file.ScaleModeOverride;
             file.ScaleModeOverride = mode;
-            file.ScalePercentOverride = scalePercent;
             if (!TrySave())
             {
                 file.ScaleModeOverride = oldMode;
-                file.ScalePercentOverride = oldPercent;
                 return;
             }
-            if (oldMode != mode)
-                _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScaleModeOverride),
-                    oldMode?.ToString(), mode?.ToString());
-            if (oldPercent != scalePercent)
-                _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScalePercentOverride),
-                    oldPercent?.ToString(), scalePercent?.ToString());
+            _fileOpLog.LogPlaybackPropertyChanged(file.Id, nameof(MediaFile.ScaleModeOverride),
+                oldMode?.ToString(), mode?.ToString());
             FileScaleOverrideChanged?.Invoke(file);
         }
-        var built = percent
-            ? ProgramSizeMenu.PercentItem(file.ScalePercentOverride, includeFollow: true,
-                value => Apply(file.ScaleModeOverride, value))
-            : ProgramSizeMenu.ModeItem(file.ScaleModeOverride, includeFollow: true,
-                value => Apply(value, file.ScalePercentOverride));
+        var built = ProgramSizeMenu.ModeItem(file.ScaleModeOverride, includeFollow: true, Apply);
         while (built.DropDownItems.Count > 0)
         {
             var item = built.DropDownItems[0];
             built.DropDownItems.RemoveAt(0);
             parent.DropDownItems.Add(item);
         }
+    }
+
+    /// <summary>「仅播放音频」for the selected video file: hand it to MainWindow, which plays
+    /// its audio track on the background-music channel — the big screen and this queue are
+    /// untouched, and nothing is saved on the file.</summary>
+    private void PlayAudioOnly()
+    {
+        if (GetSelection() is (_, _, { Kind: MediaKind.Video } file))
+            AudioOnlyPlayRequested?.Invoke(file);
     }
 
     /// <summary>Fills 「移动到环节 ▸」at submenu-open time, same fill-on-open pattern as
@@ -366,7 +365,7 @@ public sealed partial class ActivitiesPanel
         _musicCueItem.Enabled = activity != null;
         _transitionItem.Enabled = file != null;
         _scaleModeItem.Enabled = ProgramSize.AppliesTo(file);
-        _scalePercentItem.Enabled = ProgramSize.AppliesTo(file);
+        _audioOnlyItem.Enabled = file?.Kind == MediaKind.Video;
         // DEV-03: the dialog edits the same dangerous presentation attrs the panel locks
         // （每张停留/循环/放映方式) — locked while the file is on air or next, unlocked from
         // the detail panel like the in-place editors.
