@@ -40,9 +40,8 @@ public sealed partial class FilesPanel
         using var background = new SolidBrush(fill);
         using var brush = new SolidBrush(ink);
         using var outline = new Pen(contrast ? ink : Color.FromArgb(150, ink));
-        using var path = RoundedCard(bounds, bounds.Width / 4);
-        g.FillPath(background, path);
-        g.DrawPath(outline, path);
+        ModernUi.FillRounded(g, background, bounds, bounds.Width / 4f);
+        ModernUi.StrokeRounded(g, outline, bounds, bounds.Width / 4f);
         var state = g.Save();
         g.TranslateTransform(bounds.X, bounds.Y);
         g.ScaleTransform(bounds.Width / 24f, bounds.Height / 24f);
@@ -170,29 +169,23 @@ public sealed partial class FilesPanel
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var outer = Rectangle.Inflate(ClientRectangle, -1, -1);
-            outer.Width -= 1;
-            outer.Height -= 1;
-            using (var path = RoundedCard(outer, 8))
             using (var fill = new SolidBrush(ModernUi.Surface))
+                ModernUi.FillRounded(g, fill, outer, 8);
             using (var border = new Pen(ModernUi.Border))
-            {
-                g.FillPath(fill, path);
-                g.DrawPath(border, path);
-            }
-            using var divider = new Pen(ModernUi.Border);
+                ModernUi.StrokeRounded(g, border, outer, 8);
             for (int i = 0; i < _labels.Length; i++)
             {
                 var segment = Segment(i);
                 bool selected = i == _selectedIndex;
                 if (selected)
                 {
-                    using var path = RoundedCard(segment, 6);
                     using var accent = new SolidBrush(ModernUi.Accent);
-                    g.FillPath(accent, path);
+                    ModernUi.FillRounded(g, accent, segment, 6);
                 }
                 else if (i > 0 && i - 1 != _selectedIndex)
                 {
-                    g.DrawLine(divider, segment.Left, segment.Top + 6, segment.Left, segment.Bottom - 6);
+                    ModernUi.Hairline(g, ModernUi.Border,
+                        new Rectangle(segment.Left, segment.Top + 6, 1, segment.Height - 12));
                 }
                 TextRenderer.DrawText(g, _labels[i], Font, segment, selected ? ModernUi.AccentForeground : ModernUi.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -279,14 +272,10 @@ public sealed partial class FilesPanel
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var path = RoundedCard(rect, 8))
             using (var fill = new SolidBrush(ModernUi.Surface))
+                ModernUi.FillRounded(g, fill, ClientRectangle, 8);
             using (var border = new Pen(_text.Focused ? ModernUi.Accent : ModernUi.Border))
-            {
-                g.FillPath(fill, path);
-                g.DrawPath(border, path);
-            }
+                ModernUi.StrokeRounded(g, border, ClientRectangle, 8);
             using var pen = new Pen(ModernUi.Muted, 1.6F);
             int cy = Height / 2;
             // FP-09: the magnifier scales with DPI (it sits in the scaled text offset above).

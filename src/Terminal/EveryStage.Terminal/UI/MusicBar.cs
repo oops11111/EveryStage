@@ -158,8 +158,8 @@ internal sealed class MusicBar : Panel
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var palette = ModernUi.PaletteFor(this);
-        using (var line = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Background, palette.Border, 0.45f)))
-            g.DrawLine(line, 0, 0, Width, 0);
+        ModernUi.Hairline(g, palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Background, palette.Border, 0.45f),
+            new Rectangle(0, 0, Width, 1));
         // ♪ glyph in the music colour.
         var color = palette.IsHighContrast ? palette.Text : Color.FromArgb(139, 116, 240);
         int cy = Height / 2 + S(2);

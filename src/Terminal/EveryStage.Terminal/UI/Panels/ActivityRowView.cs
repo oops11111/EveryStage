@@ -287,9 +287,9 @@ internal sealed class ActivityRowView : Control
         var metaRect = new Rectangle(nameRect.Right + S(10), cy - S(10), Math.Min(metaWidth, Math.Max(0, limit - nameRect.Right - S(10))), S(20));
         if (metaRect.Width > S(16))
             TextRenderer.DrawText(g, meta, BodyFont, metaRect, ModernUi.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        using (var line = new Pen(ModernUi.Palette.IsHighContrast ? ModernUi.Border : ModernUi.Mix(ModernUi.Background, ModernUi.Border, 0.5f)))
-            if (limit > metaRect.Right + S(10))
-                g.DrawLine(line, metaRect.Right + S(10), cy, limit, cy);
+        if (limit > metaRect.Right + S(10))
+            ModernUi.Hairline(g, ModernUi.Palette.IsHighContrast ? ModernUi.Border : ModernUi.Mix(ModernUi.Background, ModernUi.Border, 0.5f),
+                new Rectangle(metaRect.Right + S(10), cy, limit - metaRect.Right - S(10), 1));
         DrawChevron(g, _chevronRect, up: !_activity.IsCollapsed, hot: _chevronRect.Contains(_hover));
         if (sectionSelected && Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(_headerRect, -3, -3), ModernUi.Text, ModernUi.Background);
@@ -309,9 +309,8 @@ internal sealed class ActivityRowView : Control
 
         if (!_emptyRect.IsEmpty)
         {
-            using var path = RoundedBox(_emptyRect, S(8));
             using var pen = new Pen(ModernUi.Border) { DashStyle = DashStyle.Dash };
-            g.DrawPath(pen, path);
+            ModernUi.StrokeRounded(g, pen, _emptyRect, S(8));
             TextRenderer.DrawText(g, "这个环节还没有文件 · 右键或「＋ 添加文件」", SmallFont, _emptyRect, ModernUi.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
@@ -351,13 +350,12 @@ internal sealed class ActivityRowView : Control
         };
         if (status.Role != Role.Neutral)
         {
-            using var shape = RoundedBox(rect, S(6));
             using var brush = new SolidBrush(fill);
-            g.FillPath(brush, shape);
+            ModernUi.FillRounded(g, brush, rect, S(6));
             if (status.Role is Role.Warning or Role.Preview)
             {
                 using var pen = new Pen(ink);
-                g.DrawPath(pen, shape);
+                ModernUi.StrokeRounded(g, pen, rect, S(6));
             }
         }
         TextRenderer.DrawText(g, status.Text, StatusFont, rect, ink,
@@ -388,20 +386,17 @@ internal sealed class ActivityRowView : Control
             Role.Next => ModernUi.Success,
             _ => ModernUi.Mix(ModernUi.Surface, ModernUi.Border, 0.45f),
         };
-        using (var path = RoundedBox(bounds, S(8)))
+        using (var brush = new SolidBrush(fill))
+            ModernUi.FillRounded(g, brush, bounds, S(8));
+        using (var pen = new Pen(border, selected || multi ? 1.8F : 1F))
         {
-            using var brush = new SolidBrush(fill);
-            g.FillPath(brush, path);
-            using var pen = new Pen(border, selected || multi ? 1.8F : 1F);
             if (highContrast && state == RunRowState.Next) pen.DashStyle = DashStyle.Dash;
-            g.DrawPath(pen, path);
-            if (highContrast && (selected || multi))
-            {
-                var innerBounds = Rectangle.Inflate(bounds, -4, -4);
-                using var inner = RoundedBox(innerBounds, S(5));
-                using var selection = new Pen(SystemColors.Highlight, 1.5F) { DashStyle = DashStyle.Dot };
-                g.DrawPath(selection, inner);
-            }
+            ModernUi.StrokeRounded(g, pen, bounds, S(8));
+        }
+        if (highContrast && (selected || multi))
+        {
+            using var selection = new Pen(SystemColors.Highlight, 1.5F) { DashStyle = DashStyle.Dot };
+            ModernUi.StrokeRounded(g, selection, Rectangle.Inflate(bounds, -4, -4), S(5));
         }
 
         bool done = state == RunRowState.Done;
@@ -438,9 +433,8 @@ internal sealed class ActivityRowView : Control
                 PlaybackChannelState.Loading => "载入",
                 _ => "预览",
             };
-            using (var path = RoundedBox(tag, S(3)))
             using (var brush = new SolidBrush(failed ? ModernUi.Palette.DangerFill : ModernUi.Palette.Preview))
-                g.FillPath(brush, path);
+                ModernUi.FillRounded(g, brush, tag, S(3));
             TextRenderer.DrawText(g, marker, BadgeFont, tag, failed ? ModernUi.Palette.DangerFillForeground : ModernUi.Palette.PreviewForeground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
@@ -462,9 +456,8 @@ internal sealed class ActivityRowView : Control
         if (unavailable)
         {
             var warning = new Rectangle(thumb.Right - S(19), thumb.Top + S(3), S(16), S(16));
-            using (var path = RoundedBox(warning, S(3)))
             using (var brush = new SolidBrush(highContrast ? SystemColors.Highlight : ModernUi.Palette.DangerFill))
-                g.FillPath(brush, path);
+                ModernUi.FillRounded(g, brush, warning, S(3));
             TextRenderer.DrawText(g, "!", BadgeFont, warning,
                 highContrast ? SystemColors.HighlightText : ModernUi.Palette.DangerFillForeground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
@@ -478,8 +471,7 @@ internal sealed class ActivityRowView : Control
             {
                 var measured = TextRenderer.MeasureText(page, BadgeFont, Size.Empty, TextFormatFlags.NoPadding);
                 var label = new Rectangle(thumb.Right - measured.Width - S(9), thumb.Top + S(3), measured.Width + S(6), S(15));
-                using (var path = RoundedBox(label, S(3)))
-                using (var brush = new SolidBrush(fillColor)) g.FillPath(brush, path);
+                using (var brush = new SolidBrush(fillColor)) ModernUi.FillRounded(g, brush, label, S(3));
                 TextRenderer.DrawText(g, page, BadgeFont, label, textColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
@@ -519,7 +511,7 @@ internal sealed class ActivityRowView : Control
 
     private void DrawThumbnail(Graphics g, Rectangle rect, MediaFile file)
     {
-        using var clip = RoundedBox(rect, S(5));
+        using var clip = ModernUi.RoundedFillPath(rect, S(5));
         var image = _host.ThumbnailFor(file);
         var state = g.Save();
         g.SetClip(clip);
@@ -543,9 +535,8 @@ internal sealed class ActivityRowView : Control
         if (ModernUi.Palette.IsHighContrast) color = SystemColors.WindowText;
         var size = TextRenderer.MeasureText(label, BadgeFont, Size.Empty, TextFormatFlags.NoPadding);
         var badge = new Rectangle(rect.Left + S(3), rect.Bottom - S(3) - S(14), size.Width + S(8), S(14));
-        using (var path = RoundedBox(badge, S(3)))
         using (var fill = new SolidBrush(color))
-            g.FillPath(fill, path);
+            ModernUi.FillRounded(g, fill, badge, S(3));
         TextRenderer.DrawText(g, label, BadgeFont, badge, ModernUi.Palette.IsHighContrast ? SystemColors.Window : Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }
@@ -639,9 +630,8 @@ internal sealed class ActivityRowView : Control
             MediaKind.Image => Color.FromArgb(28, 53, 96),
             _ => color,
         };
-        using (var path = RoundedBox(r, Math.Max(2, r.Width / 6)))
         using (var fill = new SolidBrush(tile))
-            g.FillPath(fill, path);
+            ModernUi.FillRounded(g, fill, r, Math.Max(2, r.Width / 6));
         Color ink = file.Kind is MediaKind.Video or MediaKind.Image ? Color.FromArgb(127, 208, 255) : Color.White;
         using var glyphPen = new Pen(ink, Math.Max(1.2F, r.Width / 14f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         if (file.Kind == MediaKind.Video)
@@ -693,15 +683,4 @@ internal sealed class ActivityRowView : Control
         (int)(baseColor.G + (overlay.G - baseColor.G) * amount),
         (int)(baseColor.B + (overlay.B - baseColor.B) * amount));
 
-    internal static GraphicsPath RoundedBox(Rectangle r, int radius)
-    {
-        int d = Math.Min(Math.Max(2, radius * 2), Math.Max(2, Math.Min(r.Width, r.Height)));
-        var path = new GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 }

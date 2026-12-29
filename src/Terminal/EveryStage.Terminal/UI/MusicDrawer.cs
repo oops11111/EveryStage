@@ -663,24 +663,30 @@ internal sealed class MusicDrawer : Panel
             using (var page = new SolidBrush(palette.Background)) g.FillRectangle(page, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int r = LogicalToDeviceUnits(12);
-            var rect = new Rectangle(0, 0, Width - 1, Height + r); // bottom corners hidden below the edge
-            using var path = new GraphicsPath();
-            path.AddArc(rect.Left, rect.Top, 2 * r, 2 * r, 180, 90);
-            path.AddArc(rect.Right - 2 * r, rect.Top, 2 * r, 2 * r, 270, 90);
-            path.AddLine(rect.Right, rect.Top + r, rect.Right, rect.Bottom);
-            path.AddLine(rect.Left, rect.Bottom, rect.Left, rect.Top + r);
-            path.CloseFigure();
-            using (var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : palette.SurfaceRaised)) g.FillPath(fill, path);
-            using (var border = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.SurfaceRaised, palette.Border, 0.6f))) g.DrawPath(border, path);
+            // Bottom corners hidden below the edge. Fill covers the full width; the 1px border
+            // centreline sits half a pixel inside it (see ModernUi border geometry).
+            using (var path = TopRounded(0, 0, Width, Height + r, r))
+            using (var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : palette.SurfaceRaised))
+                g.FillPath(fill, path);
+            using (var path = TopRounded(0.5f, 0.5f, Width - 1, Height + r, r - 0.5f))
+            using (var border = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.SurfaceRaised, palette.Border, 0.6f)))
+                g.DrawPath(border, path);
             // Grab handle.
             int hw = LogicalToDeviceUnits(36), hh = LogicalToDeviceUnits(4);
             using var handle = new SolidBrush(palette.IsHighContrast ? palette.Text : ModernUi.Mix(palette.SurfaceRaised, palette.Muted, 0.45f));
-            using var pill = new GraphicsPath();
             var hr = new Rectangle((Width - hw) / 2, LogicalToDeviceUnits(5), hw, hh);
-            pill.AddArc(hr.Left, hr.Top, hh, hh, 90, 180);
-            pill.AddArc(hr.Right - hh, hr.Top, hh, hh, 270, 180);
-            pill.CloseFigure();
-            g.FillPath(handle, pill);
+            ModernUi.FillRounded(g, handle, hr, hh / 2f);
+        }
+
+        private static GraphicsPath TopRounded(float x, float y, float width, float height, float radius)
+        {
+            var path = new GraphicsPath();
+            path.AddArc(x, y, radius * 2, radius * 2, 180, 90);
+            path.AddArc(x + width - radius * 2, y, radius * 2, radius * 2, 270, 90);
+            path.AddLine(x + width, y + radius, x + width, y + height);
+            path.AddLine(x, y + height, x, y + radius);
+            path.CloseFigure();
+            return path;
         }
     }
 }

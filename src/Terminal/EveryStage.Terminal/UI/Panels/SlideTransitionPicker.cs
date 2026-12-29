@@ -230,13 +230,10 @@ internal sealed class SlideTransitionPicker : Control
         {
             var card = _cards[i];
             bool selected = (int)Effect == i, hot = card.Contains(_hover);
-            using (var path = ActivityRowView.RoundedBox(card, S(10)))
-            {
-                using var fill = new SolidBrush(hot ? ModernUi.Mix(ModernUi.Background, ModernUi.Text, 0.04f) : ModernUi.Background);
-                g.FillPath(fill, path);
-                using var pen = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2f : 1f);
-                g.DrawPath(pen, path);
-            }
+            using (var fill = new SolidBrush(hot ? ModernUi.Mix(ModernUi.Background, ModernUi.Text, 0.04f) : ModernUi.Background))
+                ModernUi.FillRounded(g, fill, card, S(10));
+            using (var pen = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2f : 1f))
+                ModernUi.StrokeRounded(g, pen, card, S(10));
             int inset = CardInset(card.Width);
             int imageWidth = card.Width - inset * 2;
             var thumb = new Rectangle(card.X + inset, card.Y + inset, imageWidth, imageWidth * 9 / 16);
@@ -252,13 +249,10 @@ internal sealed class SlideTransitionPicker : Control
         {
             var box = _directions[i];
             bool selected = (int)Direction == i, hot = box.Contains(_hover);
-            using (var path = ActivityRowView.RoundedBox(box, S(8)))
-            {
-                using var fill = new SolidBrush(selected ? ModernUi.NavActive : hot ? ModernUi.Mix(ModernUi.Background, ModernUi.Text, 0.04f) : ModernUi.Background);
-                g.FillPath(fill, path);
-                using var pen = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2f : 1f);
-                g.DrawPath(pen, path);
-            }
+            using (var fill = new SolidBrush(selected ? ModernUi.NavActive : hot ? ModernUi.Mix(ModernUi.Background, ModernUi.Text, 0.04f) : ModernUi.Background))
+                ModernUi.FillRounded(g, fill, box, S(8));
+            using (var pen = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2f : 1f))
+                ModernUi.StrokeRounded(g, pen, box, S(8));
             var color = selected ? ModernUi.AccentText : ModernUi.Text;
             DrawArrow(g, new Point(box.X + box.Width / 2, box.Y + S(18)), (SlideTransitionDirection)i, color);
             TextRenderer.DrawText(g, DirectionNames[i], smallFont, new Rectangle(box.X, box.Y + S(30), box.Width, S(20)), color,
@@ -290,7 +284,7 @@ internal sealed class SlideTransitionPicker : Control
         using (var fg = Graphics.FromImage(frame))
             SlideTransitions.Draw(fg, new Rectangle(Point.Empty, r.Size), from, to, t, effect, Direction);
         var state = g.Save();
-        using (var clip = ActivityRowView.RoundedBox(r, S(6))) g.SetClip(clip);
+        using (var clip = ModernUi.RoundedFillPath(r, S(6))) g.SetClip(clip);
         g.DrawImage(frame, r);
         g.Restore(state);
     }

@@ -53,15 +53,8 @@ internal sealed class SharedPreviewDock : Panel
     {
         if (!ReferenceEquals(sender, _flashingCard) || sender is not Control card) return;
         using var pen = new Pen(MonitorPalette.ProgramBorder, 3);
-        var rect = new Rectangle(2, 2, Math.Max(1, card.Width - 5), Math.Max(1, card.Height - 5));
-        float d = Math.Min(12, Math.Min(rect.Width, rect.Height));
-        using var outline = new GraphicsPath();
-        outline.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-        outline.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-        outline.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-        outline.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-        outline.CloseFigure();
-        e.Graphics.DrawPath(pen, outline);
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        ModernUi.StrokeRounded(e.Graphics, pen, card.ClientRectangle, 7.5f);
     }
     private void EndOnAirFeedback(object? sender, EventArgs e)
     {
@@ -1455,27 +1448,20 @@ internal sealed class Badge : Control
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-        int d = LogicalToDeviceUnits(8);
-        using var path = new GraphicsPath();
-        path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-        path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-        path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
+        float radius = LogicalToDeviceUnits(4);
         var palette = ModernUi.PaletteFor(this);
         Color channel = Danger ? palette.DangerFill : palette.Preview;
         Color fore;
         if (_active)
         {
             using var fill = new SolidBrush(channel);
-            g.FillPath(fill, path);
+            ModernUi.FillRounded(g, fill, ClientRectangle, radius);
             fore = Danger ? palette.DangerFillForeground : palette.PreviewForeground;
         }
         else
         {
             using var pen = new Pen(palette.Border);
-            g.DrawPath(pen, path);
+            ModernUi.StrokeRounded(g, pen, ClientRectangle, radius);
             fore = palette.Muted;
         }
         TextRenderer.DrawText(g, Text, Font, ClientRectangle, fore,

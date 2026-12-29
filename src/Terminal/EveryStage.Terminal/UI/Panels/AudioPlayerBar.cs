@@ -345,9 +345,8 @@ internal sealed class AudioPlayerBar : GlassPanel
         int S(int value) => LogicalToDeviceUnits(value);
 
         // Icon tile（效果图左侧的小方块音符图标）。
-        using (var tilePath = RoundedBox(_iconTile, S(9)))
         using (var tileBg = new LinearGradientBrush(_iconTile, Color.FromArgb(22, 56, 100), Color.FromArgb(14, 40, 74), 60F))
-            g.FillPath(tileBg, tilePath);
+            ModernUi.FillRounded(g, tileBg, _iconTile, S(9));
         TextRenderer.DrawText(g, "♫", NoteFontFor(_iconTile.Height * 0.46f), _iconTile, Color.FromArgb(188, 214, 255),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
@@ -402,13 +401,11 @@ internal sealed class AudioPlayerBar : GlassPanel
     {
         fraction = Math.Clamp(fraction, 0f, 1f);
         using (var bg = new SolidBrush(ModernUi.Border))
-        using (var bgPath = Rounded(track, track.Height / 2))
-            g.FillPath(bg, bgPath);
+            ModernUi.FillRounded(g, bg, track, track.Height / 2f);
         var filled = new Rectangle(track.Left, track.Top, (int)(track.Width * fraction), track.Height);
         if (filled.Width > 2)
             using (var fg = new SolidBrush(ModernUi.Accent))
-            using (var fgPath = Rounded(filled, track.Height / 2))
-                g.FillPath(fg, fgPath);
+                ModernUi.FillRounded(g, fg, filled, track.Height / 2f);
         if (knob)
         {
             // FP-09: the knob scales with DPI (the track rect already does).
@@ -443,9 +440,8 @@ internal sealed class AudioPlayerBar : GlassPanel
     private void DrawLoopCheckbox(Graphics g, bool active)
     {
         int S(int value) => LogicalToDeviceUnits(value);
-        using (var boxPath = RoundedBox(_loopBox, S(3)))
         using (var boxPen = new Pen(active ? ModernUi.Text : ModernUi.Muted, 1.4F))
-            g.DrawPath(boxPen, boxPath);
+            ModernUi.StrokeRounded(g, boxPen, _loopBox, S(3));
         if (active)
         {
             using var check = new Pen(ModernUi.Text, 1.8F) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
@@ -574,28 +570,4 @@ internal sealed class AudioPlayerBar : GlassPanel
     // Widen a thin track to a comfortable click target.
     private static Rectangle Grew(Rectangle r) => Rectangle.Inflate(r, 4, 12);
 
-    private static GraphicsPath Rounded(Rectangle r, int radius)
-    {
-        int d = Math.Max(2, radius * 2);
-        var path = new GraphicsPath();
-        if (r.Width <= d || r.Height <= d) { path.AddRectangle(r); return path; }
-        path.AddArc(r.Left, r.Top, d, d, 90, 180);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 180);
-        path.CloseFigure();
-        return path;
-    }
-
-    /// <summary>A real rounded rectangle (four corner arcs). <see cref="Rounded"/> above builds a
-    /// stadium/pill for thin tracks and draws the wrong shape for anything taller than 2×radius.</summary>
-    private static GraphicsPath RoundedBox(Rectangle r, int radius)
-    {
-        int d = Math.Min(Math.Max(2, radius * 2), Math.Min(r.Width, r.Height));
-        var path = new GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 }

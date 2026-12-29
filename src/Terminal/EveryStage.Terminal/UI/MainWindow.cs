@@ -164,8 +164,11 @@ public sealed class MainWindow : GradientForm
         Icon = ProductIcon.LoadIcon();
         // Free aspect ratio: the page area grows with the window (the file grid gains columns, the run
         // sheet gains rows). FitToCurrentWorkingArea shrinks the default to small screens on show.
-        ClientSize = new Size(1440, 900);
-        MinimumSize = new Size(960, 600);
+        // Logical (96-DPI) sizes, converted for the current monitor: the layout inside is all
+        // LogicalToDeviceUnits, so a bare 1440×900 at 150 % left the monitor column (540 device
+        // px) eating 37.5 % of a window that should have grown with it.
+        ClientSize = LogicalToDeviceUnits(new Size(1440, 900));
+        LogicalMinimumSize = new Size(960, 600);
         BackColor = ModernUi.Background;
         Font = new Font(ModernUi.UiFont, 10F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -788,9 +791,9 @@ public sealed class MainWindow : GradientForm
     /// <summary>The 1px divider between the rail / monitor column and the page area.</summary>
     private static void DrawEdge(Graphics g, Control control, bool right)
     {
-        using var pen = new Pen(ModernUi.Palette.IsHighContrast ? ModernUi.Border : ModernUi.Mix(ModernUi.Rail, ModernUi.Border, 0.45f));
         int x = right ? control.ClientSize.Width - 1 : 0;
-        g.DrawLine(pen, x, 0, x, control.ClientSize.Height);
+        ModernUi.Hairline(g, ModernUi.Palette.IsHighContrast ? ModernUi.Border : ModernUi.Mix(ModernUi.Rail, ModernUi.Border, 0.45f),
+            new Rectangle(x, 0, 1, control.ClientSize.Height));
     }
 
     private void ShowPanel(Control panel)

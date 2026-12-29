@@ -182,6 +182,35 @@ internal static class ModernUi
         path.CloseFigure();
         return path;
     }
+
+    // Border geometry, same convention as the Terminal: callers pass the OUTER bounds the shape
+    // occupies; a fill covers exactly those bounds and a stroke is centred half a pen-width
+    // inside them, so a 1px hairline runs along pixel centres (0.5, 0.5, W-1, H-1) and covers
+    // one full column/row per side. The hand-rolled (0.5, 0.5, W-1.5, H-1.5) rectangles this
+    // replaces put the right/bottom centreline on an integer, splitting those sides across two
+    // half-alpha columns while the left/top stayed solid.
+    internal static void FillRounded(Graphics g, Brush brush, Rectangle bounds, float radius)
+    {
+        using var path = Rounded(new RectangleF(bounds.X, bounds.Y, bounds.Width, bounds.Height), radius);
+        g.FillPath(brush, path);
+    }
+
+    internal static void StrokeRounded(Graphics g, Pen pen, Rectangle bounds, float radius)
+    {
+        float inset = pen.Width / 2f;
+        var rect = new RectangleF(bounds.X + inset, bounds.Y + inset,
+            Math.Max(0.1f, bounds.Width - pen.Width), Math.Max(0.1f, bounds.Height - pen.Width));
+        using var path = Rounded(rect, Math.Max(0f, radius - inset));
+        g.DrawPath(pen, path);
+    }
+
+    /// <summary>A straight 1-device-pixel hairline (rect exactly one pixel thick), filled so it
+    /// covers its row/column at full alpha.</summary>
+    internal static void Hairline(Graphics g, Color color, Rectangle rect)
+    {
+        using var brush = new SolidBrush(color);
+        g.FillRectangle(brush, rect);
+    }
 }
 
 /// <summary>A label whose colour follows the theme by role.</summary>
@@ -256,10 +285,10 @@ internal sealed class CardPanel : Panel
             _ => p.Border,
         };
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = ModernUi.Rounded(new RectangleF(0.5f, 0.5f, ClientSize.Width - 1.5f, ClientSize.Height - 1.5f), LogicalToDeviceUnits(Radius));
-        using (var brush = new SolidBrush(fill)) e.Graphics.FillPath(brush, path);
+        using (var brush = new SolidBrush(fill))
+            ModernUi.FillRounded(e.Graphics, brush, ClientRectangle, LogicalToDeviceUnits(Radius));
         using var pen = new Pen(border);
-        e.Graphics.DrawPath(pen, path);
+        ModernUi.StrokeRounded(e.Graphics, pen, ClientRectangle, LogicalToDeviceUnits(Radius));
     }
 }
 
@@ -312,15 +341,14 @@ internal sealed class ActionButton : Button
             if (Kind is ButtonKind.Primary or ButtonKind.Danger) fill = p.DisabledFill;
             ink = p.Faint;
         }
-        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using var path = ModernUi.Rounded(rect, LogicalToDeviceUnits(8));
-        if (!fill.IsEmpty) using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
-        if (!border.IsEmpty) using (var pen = new Pen(border)) g.DrawPath(pen, path);
+        if (!fill.IsEmpty) using (var brush = new SolidBrush(fill))
+            ModernUi.FillRounded(g, brush, ClientRectangle, LogicalToDeviceUnits(8));
+        if (!border.IsEmpty) using (var pen = new Pen(border))
+            ModernUi.StrokeRounded(g, pen, ClientRectangle, LogicalToDeviceUnits(8));
         if (Focused && ShowFocusCues)
         {
             using var focus = new Pen(p.Accent, 2f);
-            using var inner = ModernUi.Rounded(RectangleF.Inflate(rect, -2.5f, -2.5f), LogicalToDeviceUnits(6));
-            g.DrawPath(focus, inner);
+            ModernUi.StrokeRounded(g, focus, Rectangle.Inflate(ClientRectangle, -3, -3), LogicalToDeviceUnits(6));
         }
 
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
@@ -359,22 +387,20 @@ internal sealed class ChoiceTile : RadioButton
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var back = new SolidBrush(ModernUi.BackgroundBehind(this)))
             g.FillRectangle(back, ClientRectangle);
-        var rect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
-        using var path = ModernUi.Rounded(rect, LogicalToDeviceUnits(8));
-        using (var fill = new SolidBrush(Checked ? p.AccentSoft : p.Surface)) g.FillPath(fill, path);
-        using (var pen = new Pen(Checked ? p.Accent : p.ControlBorder, Checked ? 2f : 1f)) g.DrawPath(pen, path);
+        using (var fill = new SolidBrush(Checked ? p.AccentSoft : p.Surface))
+            ModernUi.FillRounded(g, fill, ClientRectangle, LogicalToDeviceUnits(8));
+        using (var pen = new Pen(Checked ? p.Accent : p.ControlBorder, Checked ? 2f : 1f))
+            ModernUi.StrokeRounded(g, pen, ClientRectangle, LogicalToDeviceUnits(8));
         if (Focused && ShowFocusCues)
         {
             using var focus = new Pen(p.Accent, 1f) { DashStyle = DashStyle.Dot };
-            using var inner = ModernUi.Rounded(RectangleF.Inflate(rect, -3f, -3f), LogicalToDeviceUnits(6));
-            g.DrawPath(focus, inner);
+            ModernUi.StrokeRounded(g, focus, Rectangle.Inflate(ClientRectangle, -4, -4), LogicalToDeviceUnits(6));
         }
 
         int pad = LogicalToDeviceUnits(10);
         var badge = new Rectangle(pad, (Height - LogicalToDeviceUnits(26)) / 2, LogicalToDeviceUnits(40), LogicalToDeviceUnits(26));
-        using (var badgePath = ModernUi.Rounded(badge, LogicalToDeviceUnits(4)))
         using (var badgeFill = new SolidBrush(Checked ? p.Accent : p.ControlBorder))
-            g.FillPath(badgeFill, badgePath);
+            ModernUi.FillRounded(g, badgeFill, badge, LogicalToDeviceUnits(4));
         using (var badgeFont = new Font(ModernUi.UiFontSemibold, 9.5F))
             TextRenderer.DrawText(g, Badge, badgeFont, badge, Checked ? p.AccentText : p.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -581,8 +607,7 @@ internal sealed class AppTitleBar : Panel
         BackColor = p.Background;
         using (var page = new SolidBrush(p.Background)) e.Graphics.FillRectangle(page, ClientRectangle);
         using (var side = new SolidBrush(p.Sidebar)) e.Graphics.FillRectangle(side, 0, 0, SidebarWidth, Height);
-        using var line = new Pen(p.Border);
-        e.Graphics.DrawLine(line, SidebarWidth - 1, 0, SidebarWidth - 1, Height);
+        ModernUi.Hairline(e.Graphics, p.Border, new Rectangle(SidebarWidth - 1, 0, 1, Height));
     }
 
     protected override void OnPaint(PaintEventArgs e)

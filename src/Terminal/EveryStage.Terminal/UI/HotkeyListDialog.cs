@@ -96,11 +96,15 @@ public sealed class HotkeyListDialog : Form
 
         // The table sizes itself to its rows (which now include the fixed-keys section), so the
         // note and the button sit under it instead of at the fixed offsets the old row count
-        // implied — the dialog grows with the table.
+        // implied — the dialog grows with the table. StyleDialog has already scaled everything
+        // above by DeviceDpi/96, so these post-adjustments must be in device units too: the bare
+        // 96-DPI values used to reset the width to 400 device px at 125 %/150 %, squeezing the
+        // key column the table had just been scaled for.
         PerformLayout();
-        int y = layout.Bottom + 8;
-        note.Bounds = new Rectangle(16, y, 368, 30);
-        closeButton.Bounds = new Rectangle(304, y + 32, 80, 28);
-        ClientSize = new Size(400, y + 32 + 28 + 8);
+        int S(int value) => LogicalToDeviceUnits(value);
+        int y = layout.Bottom + S(8);
+        note.Bounds = new Rectangle(S(16), y, S(368), S(30));
+        closeButton.Bounds = new Rectangle(S(304), y + S(32), S(80), S(28));
+        ClientSize = new Size(S(400), y + S(32) + S(28) + S(8));
     }
 }

@@ -20,11 +20,10 @@ public sealed partial class ActivitiesPanel
         if (e.Node.Tag is Activity activity)
         {
             bool active = e.Node.IsSelected || activity.Files.Any(file => ReferenceEquals(file, _playback?.CurrentFile));
-            using var path = RoundedRect(row, 12);
             using var fill = new SolidBrush(active ? ModernUi.SurfaceRaised : ModernUi.Surface);
             using var border = new Pen(active ? ModernUi.Accent : ModernUi.Border, active ? 1.4F : 1F);
-            g.FillPath(fill, path);
-            g.DrawPath(border, path);
+            ModernUi.FillRounded(g, fill, row, 12);
+            ModernUi.StrokeRounded(g, border, row, 12);
 
             int numberSize = 22;
             var number = new Rectangle(row.Left + 14, row.Top + 12, numberSize, numberSize);
@@ -61,11 +60,10 @@ public sealed partial class ActivitiesPanel
         {
             bool selected = e.Node.IsSelected || _multiSelectedFileNodes.Contains(e.Node);
             var chip = new Rectangle(row.Left + 28, row.Top + 10, Math.Min(360, row.Width - 56), 42);
-            using var chipPath = RoundedRect(chip, 8);
             using var chipFill = new SolidBrush(selected ? ModernUi.Surface : ModernUi.SurfaceRaised);
             using var chipBorder = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 1.2F : 1F);
-            g.FillPath(chipFill, chipPath);
-            g.DrawPath(chipBorder, chipPath);
+            ModernUi.FillRounded(g, chipFill, chip, 8);
+            ModernUi.StrokeRounded(g, chipBorder, chip, 8);
 
             string badge = file.Kind switch
             {
@@ -103,15 +101,4 @@ public sealed partial class ActivitiesPanel
         }
     }
 
-    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
-    {
-        int d = Math.Max(2, radius * 2);
-        var path = new System.Drawing.Drawing2D.GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 }

@@ -303,8 +303,7 @@ internal sealed class CastBar : Form
         var pillRect = new Rectangle(x, (bar - s(22)) / 2, Math.Min(pillW, Math.Max(0, limit - x)), s(22));
         if (pillRect.Width > s(20))
         {
-            using var pillPath = ModernUi.Rounded(pillRect, s(11));
-            using (var pillBrush = new SolidBrush(pillBack)) g.FillPath(pillBrush, pillPath);
+            using (var pillBrush = new SolidBrush(pillBack)) ModernUi.FillRounded(g, pillBrush, pillRect, s(11));
             TextRenderer.DrawText(g, pill, pillFont, pillRect, pillInk, TextFormatFlags.HorizontalCenter | flags);
         }
     }
@@ -335,14 +334,12 @@ internal sealed class CastBar : Form
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var back = new SolidBrush(p.BarBackground)) g.FillRectangle(back, ClientRectangle);
-            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            using var path = ModernUi.Rounded(rect, Height / 2f);
             Color fill = Danger ? (_hot ? p.DangerHover : p.Danger) : (_hot ? p.SurfaceHover : p.BarBackground);
-            using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
+            using (var brush = new SolidBrush(fill)) ModernUi.FillRounded(g, brush, ClientRectangle, Height / 2f);
             if (Focused && ShowFocusCues)
             {
                 using var focus = new Pen(Color.White, 1.5f);
-                g.DrawPath(focus, path);
+                ModernUi.StrokeRounded(g, focus, ClientRectangle, Height / 2f);
             }
             int icon = LogicalToDeviceUnits(Text.Length == 0 ? 16 : 12);
             int textW = Text.Length == 0 ? 0 : TextRenderer.MeasureText(Text, Font).Width;

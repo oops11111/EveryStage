@@ -318,13 +318,10 @@ public sealed class DevicesPanel : UserControl
             int S(int v) => LogicalToDeviceUnits(v);
             bool active = _device != null;
             var palette = ModernUi.PaletteFor(this);
-            using (var path = ActivityRowView.RoundedBox(new Rectangle(0, 0, Width - 1, Height - 1), S(10)))
-            {
-                using var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : active ? ModernUi.Mix(palette.Background, palette.Accent, 0.14f) : palette.Surface);
-                g.FillPath(fill, path);
-                using var pen = new Pen(palette.IsHighContrast ? palette.Border : active ? palette.Accent : ModernUi.Mix(palette.Surface, palette.Border, 0.45f));
-                g.DrawPath(pen, path);
-            }
+            using (var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : active ? ModernUi.Mix(palette.Background, palette.Accent, 0.14f) : palette.Surface))
+                ModernUi.FillRounded(g, fill, ClientRectangle, S(10));
+            using (var pen = new Pen(palette.IsHighContrast ? palette.Border : active ? palette.Accent : ModernUi.Mix(palette.Surface, palette.Border, 0.45f)))
+                ModernUi.StrokeRounded(g, pen, ClientRectangle, S(10));
             using var body = new Font(ModernUi.UiFont, 9.5F);
             if (!active)
             {
@@ -437,19 +434,15 @@ public sealed class DevicesPanel : UserControl
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int w = Width, h = Height, cy = h / 2;
 
-            using (var path = ActivityRowView.RoundedBox(new Rectangle(0, 0, w - 1, h - 1), S(8)))
-            {
-                using var fill = new SolidBrush(ModernUi.Surface);
-                g.FillPath(fill, path);
-                using var border = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Surface, palette.Border, 0.45f));
-                g.DrawPath(border, path);
-            }
+            using (var fill = new SolidBrush(ModernUi.Surface))
+                ModernUi.FillRounded(g, fill, ClientRectangle, S(8));
+            using (var border = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Surface, palette.Border, 0.45f)))
+                ModernUi.StrokeRounded(g, border, ClientRectangle, S(8));
 
             // Device icon tile.
             var tile = new Rectangle(S(12), cy - S(18), S(36), S(36));
-            using (var path = ActivityRowView.RoundedBox(tile, S(10)))
             using (var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : ActivityRowView.Blend(palette.Background, palette.Text, 0.06f)))
-                g.FillPath(fill, path);
+                ModernUi.FillRounded(g, fill, tile, S(10));
             VectorIcons.Draw(g, NavIcon.Devices, Rectangle.Inflate(tile, -S(11), -S(11)), ModernUi.Muted);
 
             // Actions on the right: 移除配对 (danger) right-most, 编辑权限 to its left.
@@ -484,13 +477,10 @@ public sealed class DevicesPanel : UserControl
                 int tagWidth = TextRenderer.MeasureText(label, TagFont).Width + S(14);
                 if (x + tagWidth > textRight) break;
                 var tag = new Rectangle(x, lineTop + S(1), tagWidth, lineHeight - S(2));
-                using (var path = ActivityRowView.RoundedBox(tag, S(6)))
-                {
-                    using var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : on ? ActivityRowView.Blend(palette.Background, palette.Accent, 0.16f)
-                        : ActivityRowView.Blend(palette.Background, palette.Text, 0.05f));
-                    g.FillPath(fill, path);
-                    if (palette.IsHighContrast) { using var outline = new Pen(palette.Border); g.DrawPath(outline, path); }
-                }
+                using (var fill = new SolidBrush(palette.IsHighContrast ? palette.Surface : on ? ActivityRowView.Blend(palette.Background, palette.Accent, 0.16f)
+                    : ActivityRowView.Blend(palette.Background, palette.Text, 0.05f)))
+                    ModernUi.FillRounded(g, fill, tag, S(6));
+                if (palette.IsHighContrast) { using var outline = new Pen(palette.Border); ModernUi.StrokeRounded(g, outline, tag, S(6)); }
                 TextRenderer.DrawText(g, label, TagFont, tag, on ? ModernUi.Text : ModernUi.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 x += tagWidth + S(6);
@@ -520,13 +510,13 @@ public sealed class DevicesPanel : UserControl
         {
             bool hot = r.Contains(_hover);
             var palette = ModernUi.PaletteFor(this);
-            using var path = ActivityRowView.RoundedBox(r, S(8));
             using (var fill = new SolidBrush(palette.IsHighContrast
                 ? hot ? SystemColors.Highlight : palette.Surface
                 : hot ? ActivityRowView.Blend(palette.Surface, danger ? palette.Danger : palette.Text, danger ? 0.18f : 0.08f)
                 : palette.Surface))
-                g.FillPath(fill, path);
-            using (var pen = new Pen(palette.IsHighContrast ? palette.Border : danger ? palette.Danger : palette.Border)) g.DrawPath(pen, path);
+                ModernUi.FillRounded(g, fill, r, S(8));
+            using (var pen = new Pen(palette.IsHighContrast ? palette.Border : danger ? palette.Danger : palette.Border))
+                ModernUi.StrokeRounded(g, pen, r, S(8));
             TextRenderer.DrawText(g, text, BodyFont, r, palette.IsHighContrast && hot ? SystemColors.HighlightText : danger && hot ? palette.Danger : palette.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }

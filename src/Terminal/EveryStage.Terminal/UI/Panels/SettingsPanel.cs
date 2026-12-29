@@ -1003,19 +1003,16 @@ public sealed class SettingsPanel : UserControl
             var g = e.Graphics;
             var palette = ModernUi.PaletteFor(this);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = ActivityRowView.RoundedBox(new Rectangle(0, 0, Width - 1, Height - 1), S(10)))
             using (var fill = new SolidBrush(palette.Surface))
+                ModernUi.FillRounded(g, fill, ClientRectangle, S(10));
             using (var border = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Surface, palette.Border, 0.45f)))
-            {
-                g.FillPath(fill, path);
-                g.DrawPath(border, path);
-            }
+                ModernUi.StrokeRounded(g, border, ClientRectangle, S(10));
             var titleSize = TextRenderer.MeasureText(_title, TitleFont);
             TextRenderer.DrawText(g, _title, TitleFont, new Point(S(18), S(14)), palette.Text);
             if (_effect != null)
                 TextRenderer.DrawText(g, "● " + _effect, EffectFont, new Point(S(18) + titleSize.Width + S(6), S(18)), ModernUi.Foreground(_effectRole, palette));
-            using var divider = new Pen(palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Surface, palette.Border, 0.35f));
-            foreach (int y in _dividers) g.DrawLine(divider, S(18), y, Width - S(18), y);
+            Color divider = palette.IsHighContrast ? palette.Border : ModernUi.Mix(palette.Surface, palette.Border, 0.35f);
+            foreach (int y in _dividers) ModernUi.Hairline(g, divider, new Rectangle(S(18), y, Width - 2 * S(18), 1));
         }
     }
 
@@ -1390,23 +1387,14 @@ public sealed class SettingsPanel : UserControl
             var g = e.Graphics;
             bool selected = _selectedIndex() == _index;
             var theme = UiPalette.For((AppTheme)_index);
-            var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
             var palette = ModernUi.PaletteFor(this);
             using var cardFill = new SolidBrush(selected && !palette.IsHighContrast
                 ? ModernUi.Mix(palette.Surface, palette.Accent, 0.10f) : palette.SurfaceRaised);
             using var border = new Pen(selected ? ModernUi.Accent : ModernUi.Border, selected ? 2F : 1F);
-            using var cardPath = new GraphicsPath();
             int S(int v) => LogicalToDeviceUnits(v);
-            int radius = S(12);
-            int diameter = radius * 2;
-            cardPath.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
-            cardPath.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
-            cardPath.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-            cardPath.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-            cardPath.CloseFigure();
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.FillPath(cardFill, cardPath);
-            g.DrawPath(border, cardPath);
+            ModernUi.FillRounded(g, cardFill, ClientRectangle, S(12));
+            ModernUi.StrokeRounded(g, border, ClientRectangle, S(12));
 
             // Scaled with the card: at 125–150 % fixed pixels left the title row too short for its font.
             int titleHeight = TextRenderer.MeasureText("跟随系统", Font).Height + S(4);

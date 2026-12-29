@@ -205,8 +205,7 @@ public sealed partial class ActivitiesPanel
         _detailCard.Paint += (_, e) =>
         {
             if (!_detailPanelForced) return;
-            using var pen = new Pen(ModernUi.Border);
-            e.Graphics.DrawLine(pen, 0, 0, 0, _detailCard.Height - 1);
+            ModernUi.Hairline(e.Graphics, ModernUi.Border, new Rectangle(0, 0, 1, _detailCard.Height));
         };
         _detailCard.Resize += (_, _) => LayoutDetailGroups();
 

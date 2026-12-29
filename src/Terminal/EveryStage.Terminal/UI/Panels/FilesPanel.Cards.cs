@@ -60,14 +60,12 @@ public sealed partial class FilesPanel
         Color borderColor = onProgram || flashing ? palette.ProgramBorder : inPreview ? palette.Preview :
             item.Selected || hovered ? ModernUi.Accent : ModernUi.Border;
         float borderWidth = flashing ? S(3) : onProgram || inPreview || item.Selected ? S(2) : 1;
-        var card = new Rectangle(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
-        using var path = RoundedCard(card, S(9));
         Color surface = !contrast && (item.Selected || hovered)
             ? Blend(ModernUi.Surface, ModernUi.Accent, item.Selected ? 0.18 : 0.08) : ModernUi.Surface;
-        using (var fill = new SolidBrush(surface)) g.FillPath(fill, path);
+        using (var fill = new SolidBrush(surface)) ModernUi.FillRounded(g, fill, bounds, S(9));
 
         var state = g.Save();
-        using (var frame = RoundedCard(thumb, S(9)))
+        using (var frame = ModernUi.RoundedFillPath(thumb, S(9)))
         {
             g.SetClip(frame, CombineMode.Intersect);
             using var background = new SolidBrush(contrast ? SystemColors.Window : Color.FromArgb(20, 37, 58));
@@ -140,8 +138,7 @@ public sealed partial class FilesPanel
         if (moreHot)
         {
             using var highlight = new SolidBrush(ModernUi.Accent);
-            using var button = RoundedCard(Rectangle.Inflate(layout.More, -S(2), -S(2)), S(5));
-            g.FillPath(highlight, button);
+            ModernUi.FillRounded(g, highlight, Rectangle.Inflate(layout.More, -S(2), -S(2)), S(5));
         }
         using var dots = new SolidBrush(moreHot ? ModernUi.AccentForeground : ModernUi.Muted);
         float d = S(3);
@@ -151,7 +148,7 @@ public sealed partial class FilesPanel
 
         using var border = new Pen(borderColor, borderWidth);
         if (contrast && inPreview && !onProgram && !flashing) border.DashStyle = DashStyle.Dash;
-        g.DrawPath(border, path);
+        ModernUi.StrokeRounded(g, border, bounds, S(9));
         if (item.Selected && (onProgram || inPreview || flashing || contrast))
             ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(bounds, S(2), S(2)), ModernUi.Text, ModernUi.Background);
     }
@@ -173,9 +170,8 @@ public sealed partial class FilesPanel
         if (width <= 0 || height <= 0) return 0;
         var chip = new Rectangle(rightAlign ? space.Right - width : space.Left,
             bottomAlign ? space.Bottom - height : space.Top, width, height);
-        using var path = RoundedCard(chip, Math.Min(width, height) / 4);
         using var brush = new SolidBrush(fill);
-        g.FillPath(brush, path);
+        ModernUi.FillRounded(g, brush, chip, Math.Min(width, height) / 4f);
         TextRenderer.DrawText(g, text, CardBadgeFont, chip, fore,
             flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         return width;
@@ -222,18 +218,6 @@ public sealed partial class FilesPanel
         (int)(from.R + (to.R - from.R) * amount),
         (int)(from.G + (to.G - from.G) * amount),
         (int)(from.B + (to.B - from.B) * amount));
-
-    private static System.Drawing.Drawing2D.GraphicsPath RoundedCard(Rectangle r, int radius)
-    {
-        int d = radius * 2;
-        var path = new System.Drawing.Drawing2D.GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 
     private static string FormatBytes(long bytes) => bytes switch
     {

@@ -79,8 +79,9 @@ internal sealed class PdfPresenterWindow : Form
         MaximizeBox = true;
         MinimizeBox = true;
         ShowInTaskbar = true;
-        MinimumSize = new Size(860, 540);
-        Size = new Size(1180, 720);
+        // Logical (96-DPI) sizes: the layout inside is all S(), so the window must grow with DPI.
+        MinimumSize = LogicalToDeviceUnits(new Size(860, 540));
+        Size = LogicalToDeviceUnits(new Size(1180, 720));
         BackColor = Back;
         ForeColor = Ink;
         Font = new Font(ModernUi.UiFont, 10F);
@@ -343,15 +344,8 @@ internal sealed class PdfPresenterWindow : Form
             Color fill = !Enabled ? Card : Primary ? (_hot ? Color.FromArgb(76, 145, 255) : Accent) : (_hot ? Color.FromArgb(30, 41, 55) : Card);
             Color ink = !Enabled ? Color.FromArgb(90, 104, 120) : Primary ? Color.White : Ink;
             float r = LogicalToDeviceUnits(8);
-            using var path = new GraphicsPath();
-            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            path.AddArc(rect.Left, rect.Top, r * 2, r * 2, 180, 90);
-            path.AddArc(rect.Right - r * 2, rect.Top, r * 2, r * 2, 270, 90);
-            path.AddArc(rect.Right - r * 2, rect.Bottom - r * 2, r * 2, r * 2, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - r * 2, r * 2, r * 2, 90, 90);
-            path.CloseFigure();
-            using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
-            if (!Primary) using (var pen = new Pen(Line)) g.DrawPath(pen, path);
+            using (var brush = new SolidBrush(fill)) ModernUi.FillRounded(g, brush, ClientRectangle, r);
+            if (!Primary) using (var pen = new Pen(Line)) ModernUi.StrokeRounded(g, pen, ClientRectangle, r);
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             if (Focused && ShowFocusCues)

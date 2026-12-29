@@ -137,6 +137,67 @@ internal static class ModernUi
     public static Color Warning => _palette.Warning;
     public static Color Success => _palette.Success;
 
+    // ── Border geometry ─────────────────────────────────────────────────────────────────────────
+    // One convention for every self-drawn border, replacing the per-control copies that each
+    // guessed their own "-1" adjustment: the caller passes the OUTER bounds the shape occupies
+    // (device pixels) and the outer corner radius. A fill covers exactly those bounds; a stroke
+    // is centred half a pen-width inside them, so its outer edge lands on the bounds. A 1-device-
+    // pixel hairline therefore runs along pixel centres (0.5, 0.5, W-1, H-1) and covers one full
+    // column/row on every side — the old integer-coordinate paths straddled two columns at half
+    // alpha each, which is what made borders look washed out, white-edged or dashed at
+    // 125 %/150 %, and edge-flush lines (y=0/x=0) lost their outer half to the control edge entirely.
+    // Hairlines stay a constant 1 device pixel at every DPI (crisp, if relatively finer);
+    // emphasis borders keep whatever width the caller chose — only the alignment is fixed here.
+
+    /// <summary>Rounded-rectangle path covering exactly <paramref name="bounds"/> (for fills/clips).</summary>
+    internal static GraphicsPath RoundedFillPath(Rectangle bounds, float radius) =>
+        RoundedPath(new RectangleF(bounds.X, bounds.Y, bounds.Width, bounds.Height), radius);
+
+    /// <summary>Rounded-rectangle centreline for stroking inside <paramref name="bounds"/> with a
+    /// pen of <paramref name="penWidth"/> device pixels.</summary>
+    internal static GraphicsPath RoundedStrokePath(Rectangle bounds, float radius, float penWidth)
+    {
+        float inset = penWidth / 2f;
+        var rect = new RectangleF(bounds.X + inset, bounds.Y + inset,
+            Math.Max(0.1f, bounds.Width - penWidth), Math.Max(0.1f, bounds.Height - penWidth));
+        return RoundedPath(rect, Math.Max(0f, radius - inset));
+    }
+
+    private static GraphicsPath RoundedPath(RectangleF rect, float radius)
+    {
+        var path = new GraphicsPath();
+        float r = Math.Min(radius, Math.Min(rect.Width, rect.Height) / 2f);
+        if (r <= 0.01f) { path.AddRectangle(rect); return path; }
+        float d = r * 2f;
+        path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    internal static void FillRounded(Graphics g, Brush brush, Rectangle bounds, float radius)
+    {
+        using var path = RoundedFillPath(bounds, radius);
+        g.FillPath(brush, path);
+    }
+
+    internal static void StrokeRounded(Graphics g, Pen pen, Rectangle bounds, float radius)
+    {
+        using var path = RoundedStrokePath(bounds, radius, pen.Width);
+        g.DrawPath(pen, path);
+    }
+
+    /// <summary>A straight 1-device-pixel hairline: <paramref name="rect"/> must be exactly one
+    /// pixel thick. Filled, not stroked, so it covers its row/column at full alpha instead of
+    /// splitting across two at half alpha (or losing half to the control edge when flush).</summary>
+    internal static void Hairline(Graphics g, Color color, Rectangle rect)
+    {
+        using var brush = new SolidBrush(color);
+        g.FillRectangle(brush, rect);
+    }
+
     internal static void SetPalette(UiPalette palette, EveryStage.Terminal.Data.AppTheme theme)
     {
         _palette = palette;
@@ -360,15 +421,9 @@ internal static class ModernUi
             bool active = enabled && (_combo.Focused || _combo.DroppedDown);
             var palette = PaletteFor(_combo);
 
-            // Same geometry as ApplyRoundedButtonRegion's clip, one pixel further in for the border.
-            var box = new Rectangle(1, 1, w - 3, h - 3);
-            int diameter = Math.Min(16, box.Height);
-            using var path = new GraphicsPath();
-            path.AddArc(box.Left, box.Top, diameter, diameter, 180, 90);
-            path.AddArc(box.Right - diameter, box.Top, diameter, diameter, 270, 90);
-            path.AddArc(box.Right - diameter, box.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(box.Left, box.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
+            // Same geometry as ApplyRoundedButtonRegion's clip; the border sits inside it.
+            var box = new Rectangle(1, 1, w - 2, h - 2);
+            float radius = Math.Min(8f, box.Height / 2f);
 
             Color fill = enabled && _hot && !palette.IsHighContrast ? Blend(palette.SurfaceRaised, palette.Text, 0.05f) : palette.SurfaceRaised;
             // WM_PRINT can ignore the window region. Cover the native frame, including the
@@ -380,9 +435,9 @@ internal static class ModernUi
                 g.FillRectangle(background, 0, 0, w, h);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var brush = new SolidBrush(fill))
-                g.FillPath(brush, path);
+                FillRounded(g, brush, box, radius);
             using (var pen = new Pen(active ? palette.Accent : enabled && _hot && !palette.IsHighContrast ? Blend(palette.Border, palette.Text, 0.25f) : palette.Border, 1F))
-                g.DrawPath(pen, path);
+                StrokeRounded(g, pen, box, radius);
 
             int button = Math.Min(h, 28);
             var textRect = Rectangle.FromLTRB(10, 0, w - button - 2, h);
@@ -405,6 +460,21 @@ public class GradientForm : Form
 {
     private Size _logicalMinimumSize;
     protected Size NormalWindowAspectRatio { get; set; }
+
+    /// <summary>The window's minimum size in logical (96-DPI) pixels. Setting it records the
+    /// logical value and applies the device-pixel MinimumSize for the current DPI, so
+    /// FitToCurrentWorkingArea re-derives the same logical minimum on every monitor instead of
+    /// reverse-engineering it from whatever device size the window happened to open with
+    /// (150 % first-open used to shrink the logical minimum for the rest of the session).</summary>
+    protected Size LogicalMinimumSize
+    {
+        get => _logicalMinimumSize;
+        set
+        {
+            _logicalMinimumSize = value;
+            MinimumSize = LogicalToDeviceUnits(value);
+        }
+    }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct SizingRect { public int Left, Top, Right, Bottom; }
@@ -675,40 +745,24 @@ internal class GlassPanel : Panel
         base.OnPaintBackground(e);
         if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
         int scaledRadius = LogicalToDeviceUnits(CornerRadius);
-        using var path = Rounded(ClientRectangle, scaledRadius);
         var palette = ModernUi.PaletteFor(this);
         if (palette.IsHighContrast)
         {
             using var flat = new SolidBrush(palette.Surface);
             using var edge = new Pen(palette.Border, 2);
-            e.Graphics.FillPath(flat, path);
-            e.Graphics.DrawPath(edge, path);
+            ModernUi.FillRounded(e.Graphics, flat, ClientRectangle, scaledRadius);
+            ModernUi.StrokeRounded(e.Graphics, edge, ClientRectangle, scaledRadius);
             return;
         }
         using var fill = new LinearGradientBrush(ClientRectangle,
             Color.FromArgb(Math.Min(255, GlassTint.A + 24), GlassTint), GlassTint, 110F);
-        e.Graphics.FillPath(fill, path);
+        ModernUi.FillRounded(e.Graphics, fill, ClientRectangle, scaledRadius);
         using var highlight = new Pen(Color.FromArgb(70, palette.Accent.R, palette.Accent.G, palette.Accent.B), 1F);
-        e.Graphics.DrawPath(highlight, path);
+        ModernUi.StrokeRounded(e.Graphics, highlight, ClientRectangle, scaledRadius);
         var inset = ClientRectangle;
         inset.Inflate(-2, -2);
-        using var innerPath = Rounded(inset, Math.Max(2, scaledRadius - LogicalToDeviceUnits(2)));
         using var inner = new Pen(Color.FromArgb(22, 255, 255, 255), 1F);
-        e.Graphics.DrawPath(inner, innerPath);
-    }
-
-    private static GraphicsPath Rounded(Rectangle bounds, int radius)
-    {
-        bounds.Width = Math.Max(1, bounds.Width - 1);
-        bounds.Height = Math.Max(1, bounds.Height - 1);
-        int diameter = Math.Max(2, Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height)));
-        var path = new GraphicsPath();
-        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
-        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
-        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-        path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-        path.CloseFigure();
-        return path;
+        ModernUi.StrokeRounded(e.Graphics, inner, inset, Math.Max(2, scaledRadius - LogicalToDeviceUnits(2)));
     }
 }
 
@@ -740,27 +794,16 @@ internal sealed class PillButton : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var rect = ClientRectangle;
         rect.Inflate(-1, -1);
-        using var path = Rounded(rect, rect.Height / 2);
         using var fill = new SolidBrush(Selected ? ModernUi.Accent
             : !Enabled ? ModernUi.Surface : ModernUi.SurfaceRaised);
         using var border = new Pen(Selected ? Color.FromArgb(150, ModernUi.Accent.R, ModernUi.Accent.G, ModernUi.Accent.B)
             : ModernUi.Border);
-        e.Graphics.FillPath(fill, path);
-        e.Graphics.DrawPath(border, path);
+        ModernUi.FillRounded(e.Graphics, fill, ClientRectangle, ClientSize.Height / 2f);
+        ModernUi.StrokeRounded(e.Graphics, border, ClientRectangle, ClientSize.Height / 2f);
         TextRenderer.DrawText(e.Graphics, Text, Font, rect,
             Enabled ? (Selected ? ModernUi.AccentForeground : ModernUi.Text) : ModernUi.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(rect, -6, -6));
-    }
-
-    private static GraphicsPath Rounded(Rectangle r, int radius)
-    {
-        int d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 90, 180);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 180);
-        path.CloseFigure();
-        return path;
     }
 }
 
@@ -899,17 +942,17 @@ internal sealed class RoundedActionButton : Button
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var bounds = ClientRectangle;
         bounds.Inflate(-1, -1);
-        using var path = Rounded(bounds, Math.Min(LogicalToDeviceUnits(8), bounds.Height / 2));
+        float radius = Math.Min(LogicalToDeviceUnits(8), ClientSize.Height / 2f);
         // Disabled: fade the fill toward the surface and drop the accent/danger border, so a primary or
         // danger button that can't be used right now doesn't look exactly like one that can.
         var palette = ModernUi.PaletteFor(this);
         Color fillColor = Enabled ? BackColor : palette.IsHighContrast ? SystemColors.Control : Blend(BackColor, palette.Surface, 0.7);
         using var fill = new SolidBrush(fillColor);
-        e.Graphics.FillPath(fill, path);
+        ModernUi.FillRounded(e.Graphics, fill, ClientRectangle, radius);
         if (FlatAppearance.BorderSize > 0)
         {
             using var border = new Pen(Enabled ? FlatAppearance.BorderColor : palette.Border, FlatAppearance.BorderSize);
-            e.Graphics.DrawPath(border, path);
+            ModernUi.StrokeRounded(e.Graphics, border, ClientRectangle, radius);
         }
         Color textColor = Enabled ? ForeColor : palette.IsHighContrast ? SystemColors.GrayText : palette.Muted;
         var textBounds = bounds;
@@ -955,17 +998,6 @@ internal sealed class RoundedActionButton : Button
         (int)(from.G + (to.G - from.G) * amount),
         (int)(from.B + (to.B - from.B) * amount));
 
-    private static GraphicsPath Rounded(Rectangle r, int radius)
-    {
-        int d = Math.Max(2, radius * 2);
-        var path = new GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 }
 
 internal sealed class ToggleSwitch : Control
@@ -1025,9 +1057,8 @@ internal sealed class ToggleSwitch : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var track = ClientRectangle;
         track.Inflate(-1, -3);
-        using var path = Rounded(track, track.Height / 2);
         using var trackBrush = new SolidBrush(Checked ? ModernUi.Accent : ModernUi.Border);
-        e.Graphics.FillPath(trackBrush, path);
+        ModernUi.FillRounded(e.Graphics, trackBrush, track, track.Height / 2f);
         int d = track.Height - 6;
         int x = Checked ? track.Right - d - 3 : track.Left + 3;
         using var knob = new SolidBrush(Color.White);
@@ -1040,15 +1071,6 @@ internal sealed class ToggleSwitch : Control
         }
     }
 
-    private static GraphicsPath Rounded(Rectangle r, int radius)
-    {
-        int d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 90, 180);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 180);
-        path.CloseFigure();
-        return path;
-    }
 }
 
 /// <summary>品牌标记——设计图左上角的蓝色叠层方块 logo，纯 GDI+ 绘制，不引资源。</summary>
@@ -1163,15 +1185,13 @@ internal sealed class NavItem : Control
         if (Selected)
         {
             // 对齐效果图：选中项为实心品牌蓝整条 + 白字（不再是半透明浅色块）。
-            using var path = RoundedRect(rect, LogicalToDeviceUnits(12));
             using var fill = new SolidBrush(ModernUi.Accent);
-            g.FillPath(fill, path);
+            ModernUi.FillRounded(g, fill, rect, LogicalToDeviceUnits(12));
         }
         else if (_hover)
         {
-            using var path = RoundedRect(rect, LogicalToDeviceUnits(12));
             using var fill = new SolidBrush(Color.FromArgb(28, ModernUi.Accent.R, ModernUi.Accent.G, ModernUi.Accent.B));
-            g.FillPath(fill, path);
+            ModernUi.FillRounded(g, fill, rect, LogicalToDeviceUnits(12));
         }
 
         Color fg = Selected ? ModernUi.AccentForeground : ModernUi.Muted;
@@ -1188,14 +1208,11 @@ internal sealed class NavItem : Control
 
     private void PaintRail(Graphics g, Rectangle rect)
     {
-        rect.Width -= 1;
-        rect.Height -= 1;
         if (Selected || _hover)
         {
-            using var path = RoundedRect(rect, LogicalToDeviceUnits(5));
             using var fill = new SolidBrush(Selected ? ModernUi.NavActive
                 : ModernUi.Palette.IsHighContrast ? SystemColors.Control : Color.FromArgb(24, ModernUi.Text.R, ModernUi.Text.G, ModernUi.Text.B));
-            g.FillPath(fill, path);
+            ModernUi.FillRounded(g, fill, rect, LogicalToDeviceUnits(5));
         }
         Color fg = Selected ? (ModernUi.Palette.IsHighContrast ? SystemColors.HighlightText : ModernUi.AccentText) : ModernUi.Muted;
         int iconSize = LogicalToDeviceUnits(22);
@@ -1205,18 +1222,6 @@ internal sealed class NavItem : Control
         TextRenderer.DrawText(g, _label, Font, new Rectangle(rect.Left, top + iconSize + LogicalToDeviceUnits(3), rect.Width, textHeight), fg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         DrawFocusRing(g, rect);
-    }
-
-    private static GraphicsPath RoundedRect(Rectangle r, int radius)
-    {
-        int d = Math.Max(2, radius * 2);
-        var path = new GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 }
 
