@@ -44,6 +44,9 @@ internal sealed class CastReceiverStream : IDeviceCastStream
     public CastFrameStatistics FrameStatistics => _receiver.FrameStatistics;
     public long BytesReceived => _receiver.BytesReceived;
     public string? LastError => _receiver.LastError;
+    public string? LastPresentError => _receiver.LastPresentError;
+    public int ConsecutiveProgramPresentErrors => _receiver.ConsecutiveProgramPresentErrors;
+    public int ConsecutivePreviewPresentErrors => _receiver.ConsecutivePreviewPresentErrors;
     public bool HasAudio => _receiver.HasAudio;
     public long AudioBytesReceived => _receiver.AudioBytesReceived;
     public string? AudioError => _receiver.AudioError;

@@ -25,6 +25,14 @@ internal interface IDeviceCastStream : IDisposable
     CastFrameStatistics FrameStatistics { get; }
     long BytesReceived { get; }
     string? LastError { get; }
+    /// <summary>Most recent present exception with type + HRESULT, sticky (see
+    /// <c>CastReceiver.LastPresentError</c>); null when no present has ever thrown. Defaulted so
+    /// test doubles need not report it.</summary>
+    string? LastPresentError => null;
+    /// <summary>Consecutive Program/preview present exceptions at this moment (see
+    /// <c>CastReceiver.ConsecutiveProgramPresentErrors</c>). Defaulted for test doubles.</summary>
+    int ConsecutiveProgramPresentErrors => 0;
+    int ConsecutivePreviewPresentErrors => 0;
     bool HasAudio { get; }
     long AudioBytesReceived { get; }
     string? AudioError { get; }

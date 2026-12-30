@@ -335,7 +335,14 @@ internal sealed class DeviceCastController : IDisposable
             FramesDecoded = _receiver.FramesDecoded,
             OnProgram = _onProgram,
             VideoBytesReceived = _receiver.BytesReceived,
-            VideoError = _receiver.LastError,
+            // An ongoing present failure is a video error the Caster should see even though
+            // decoding is healthy and LastError keeps being cleared by decoded frames; once
+            // presenting recovers (counters back to 0) the sticky LastPresentError stops
+            // being reported, so a healed cast does not read as permanently broken.
+            VideoError = _receiver.LastError
+                ?? (_receiver.ConsecutiveProgramPresentErrors > 0 || _receiver.ConsecutivePreviewPresentErrors > 0
+                    ? _receiver.LastPresentError
+                    : null),
             HasAudio = _receiver.HasAudio,
             AudioBytesReceived = _receiver.AudioBytesReceived,
             AudioError = _receiver.AudioError,
@@ -365,9 +372,19 @@ internal sealed class DeviceCastController : IDisposable
         // A passive session end must not cancel an already initiated local restore.
         if (_onProgram) DropFromProgram(discardRestorePoint: true);
         var receiver = _receiver;
-        if (receiver != null) _connectionLog.LogDisconnected(_deviceId.ToString(), "cast_ended: " + reason);
+        // The present exception rides along in both lines: without it a present_loop_failed
+        // end said nothing about which HRESULT killed the cast (2026-12-30 field log), and
+        // the status report that might have carried it never got sent.
+        if (receiver != null)
+            _connectionLog.LogDisconnected(_deviceId.ToString(),
+                "cast_ended: " + reason
+                + (receiver.LastPresentError is { } presentError ? $" ({presentError})" : ""));
         ReleaseReceiver();
-        if (receiver != null) _connectionLog.LogCastFrames(_deviceId.ToString(), reason, receiver.FrameStatistics);
+        if (receiver != null)
+            _connectionLog.LogCastFrames(_deviceId.ToString(), reason, receiver.FrameStatistics,
+                receiver.LastPresentError,
+                receiver.ConsecutiveProgramPresentErrors,
+                receiver.ConsecutivePreviewPresentErrors);
         _deviceName = null;
         _casterEndPoint = null;
         _mainWindow.UpdateDeviceCast(null, connected: false, onProgram: false);

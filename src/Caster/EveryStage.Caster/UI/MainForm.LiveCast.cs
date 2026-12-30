@@ -132,14 +132,16 @@ public sealed partial class MainForm
         // OP-12/OP-13/OP-14: health must follow the terminal's own report, not just our send
         // side. A decoder error in the latest report, or the terminal holding the cast in its
         // preview window instead of Program, is a downgrade — never green. And silence past the
-        // 5 s liveness window is a red failure state, never an endless "waiting": the session
-        // is NOT ended automatically; the warning line below names the 停止 action.
-        bool terminalSilent = !session.IsTerminalAlive && elapsed >= TimeSpan.FromSeconds(5);
+        // liveness window is a red failure state, never an endless "waiting": the session
+        // is NOT ended automatically; the warning line below names the 停止 action. The window
+        // is 15 s until the first report ever arrives (slow starts), 5 s after that — see
+        // LiveCastSession.SilenceLimit.
+        bool terminalSilent = session.IsTerminalSilent(elapsed);
         (CastHealth health, string healthText) = terminalSilent
             ? (CastHealth.Failed, "终端无回应")
             : !session.IsTerminalAlive
-                ? (session.FramesCaptured == 0 && elapsed < TimeSpan.FromSeconds(5) ? CastHealth.Connecting : CastHealth.Waiting,
-                   elapsed < TimeSpan.FromSeconds(5) ? "连接中" : "等待终端确认")
+                ? (session.FramesCaptured == 0 && elapsed < session.SilenceLimit ? CastHealth.Connecting : CastHealth.Waiting,
+                   elapsed < session.SilenceLimit ? "连接中" : "等待终端确认")
                 : session.TerminalVideoError != null ? (CastHealth.Congested, "终端解码出错")
                 : noPicture ? (CastHealth.Congested, "画面还没出来")
                 : congested ? (CastHealth.Congested, "网络拥堵")
@@ -166,7 +168,7 @@ public sealed partial class MainForm
         // DEV-14 persistent audio-failure line (video keeps running; the reason stays in details).
         var warningParts = new List<string>();
         if (terminalSilent)
-            warningParts.Add("终端超过 5 秒没有回应，画面可能没有送达 — 点右上角「停止」结束本次投屏。");
+            warningParts.Add($"终端超过 {(int)session.SilenceLimit.TotalSeconds} 秒没有回应，画面可能没有送达 — 点右上角「停止」结束本次投屏。");
         if (session.AudioError != null)
             warningParts.Add("声音不可用（采集或编码出错），画面继续投送。");
         if (networkDrops > 0 || session.AudioChunksDroppedForBackpressure > 0)

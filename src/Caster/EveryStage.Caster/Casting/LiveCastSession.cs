@@ -326,6 +326,28 @@ public sealed class LiveCastSession : IDisposable
     // beacon-expiry window uses.
     private static readonly TimeSpan StatusStaleAfter = TimeSpan.FromSeconds(5);
 
+    /// <summary>Silence tolerated before the UI calls the Terminal unresponsive when no status
+    /// report has EVER arrived: startup stacks encoder/decoder warm-up, the Terminal's first
+    /// 1 s status tick, and possibly an operator confirmation on the other side, so the steady
+    /// 5 s window cried wolf on slow starts. Once one report has arrived the Terminal is proven
+    /// reachable and the tighter <see cref="StatusStaleAfter"/> applies.</summary>
+    internal static readonly TimeSpan StartupSilenceLimit = TimeSpan.FromSeconds(15);
+
+    /// <summary>True once at least one status report has arrived this session.</summary>
+    public bool HasReceivedStatus => LastStatusReceivedAt != null;
+
+    /// <summary>How long the Terminal may stay silent before it counts as unresponsive:
+    /// <see cref="StartupSilenceLimit"/> until the first report, <see cref="StatusStaleAfter"/>
+    /// after that.</summary>
+    public TimeSpan SilenceLimit => HasReceivedStatus ? StatusStaleAfter : StartupSilenceLimit;
+
+    /// <summary>True when the Terminal is past its silence limit: never reported within
+    /// <paramref name="elapsed"/> of session start, or stopped reporting (stale past
+    /// <see cref="StatusStaleAfter"/>). Pure given the two inputs so the grace rule is one
+    /// place, not re-derived in the UI.</summary>
+    public bool IsTerminalSilent(TimeSpan elapsed) =>
+        !IsTerminalAlive && elapsed >= SilenceLimit;
+
     /// <summary>True once at least one status report has arrived and it's recent — false either
     /// means "no confirmation has ever arrived" or "the Terminal stopped reporting", and this
     /// property deliberately doesn't distinguish the two: both mean the UI shouldn't claim the

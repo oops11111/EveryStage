@@ -241,6 +241,41 @@ public sealed class CastReceiver : IDisposable
     /// even though decoding itself may keep reporting success.</summary>
     public bool PresentLoopFailed { get; private set; }
 
+    /// <summary>Consecutive <see cref="VideoSurface.PresentFrame"/> exceptions tolerated on the
+    /// Program surface before the cast is declared dead — the same 90 the decode side uses
+    /// (<c>DeviceCastController.MaxConsecutiveDecodeErrorsBeforeDisconnect</c>): at 30 fps that is
+    /// ~3 s of every frame throwing, long enough to ride out a transient driver/swap-chain hiccup,
+    /// short enough that a permanently broken present path does not hold the big screen forever.
+    /// A single exception used to latch <see cref="PresentLoopFailed"/> and kill the whole session
+    /// inside a second (2026-12-30 field log: decoded frames, zero presented, session gone).</summary>
+    private const int MaxConsecutivePresentErrorsBeforeFailure = 90;
+
+    private int _consecutiveProgramPresentErrors;
+    private int _consecutivePreviewPresentErrors;
+
+    /// <summary>Program-surface present exceptions in a row, reset by the next submitted frame.
+    /// Reaching <see cref="MaxConsecutivePresentErrorsBeforeFailure"/> latches
+    /// <see cref="PresentLoopFailed"/>.</summary>
+    public int ConsecutiveProgramPresentErrors => Volatile.Read(ref _consecutiveProgramPresentErrors);
+
+    /// <summary>Preview-surface present exceptions in a row, reset by the next submitted frame.
+    /// Deliberately never latches <see cref="PresentLoopFailed"/>: the preview is a monitor, not
+    /// the output — a broken preview swap chain must not kill a cast whose Program path is fine
+    /// (the operator can still Take it to the big screen). Counted and logged so the failure is
+    /// visible instead of silent.</summary>
+    public int ConsecutivePreviewPresentErrors => Volatile.Read(ref _consecutivePreviewPresentErrors);
+
+    /// <summary>The most recent present exception, formatted with its type and HRESULT
+    /// (<c>SharpGenException 0x887A0005: ...</c>) so a log line alone identifies the failure.
+    /// Sticky for the receiver's lifetime and separate from <see cref="LastError"/> on purpose:
+    /// <see cref="OnFrameDecoded"/> clears <see cref="LastError"/> on every decoded frame, which
+    /// is exactly how the 2026-12-30 present failure left no trace in the device log. Null when
+    /// no present has ever thrown.</summary>
+    public string? LastPresentError { get; private set; }
+
+    private static string FormatPresentError(Exception ex) =>
+        $"{ex.GetType().Name} 0x{unchecked((uint)ex.HResult):X8}: {ex.Message}";
+
     /// <summary>The decoder's own terminal-failure flag, the decode-side counterpart of
     /// <see cref="PresentLoopFailed"/>. See H264HardwareDecoder.DecodeLoopFailed.</summary>
     public bool DecodeLoopFailed => _decoder?.DecodeLoopFailed ?? false;
@@ -847,7 +882,11 @@ public sealed class CastReceiver : IDisposable
         }
         catch (Exception ex)
         {
+            // The present thread itself died (Present() now absorbs per-surface exceptions, so
+            // reaching here means the loop machinery broke): the queue will never drain again,
+            // so this stays an immediate latch, unlike a single surface's throw.
             LastError = ex.Message;
+            LastPresentError = FormatPresentError(ex);
             PresentLoopFailed = true;
         }
         finally
@@ -921,29 +960,60 @@ public sealed class CastReceiver : IDisposable
         {
             lock (_programGate)
             {
-                // Keep a hidden or busy preview from delaying the on-air display.
+                // Program and preview present in isolation: an exception on one surface must
+                // neither skip the other surface's frame nor kill the session on the spot.
+                // Each side counts its own consecutive exceptions; only the Program side can
+                // latch PresentLoopFailed, and only after
+                // MaxConsecutivePresentErrorsBeforeFailure in a row. Device-lost reporting is
+                // untouched — VideoSurface.PresentFrame raises DeviceRemoved before rethrowing,
+                // and the throw still lands here to be counted.
                 if (_programSurface != null)
                 {
-                    bool submitted = _programSurface.PresentFrame(frame.Texture, frame.ArraySlice, frame.Width, frame.Height, vsync: true, token);
-                    if (submitted) Interlocked.Increment(ref _programSubmitted);
-                    else if (!token.IsCancellationRequested) Interlocked.Increment(ref _programSkipped);
+                    try
+                    {
+                        bool submitted = _programSurface.PresentFrame(frame.Texture, frame.ArraySlice, frame.Width, frame.Height, vsync: true, token);
+                        if (submitted)
+                        {
+                            Interlocked.Increment(ref _programSubmitted);
+                            Interlocked.Exchange(ref _consecutiveProgramPresentErrors, 0);
+                        }
+                        else if (!token.IsCancellationRequested) Interlocked.Increment(ref _programSkipped);
+                    }
+                    catch (Exception ex)
+                    {
+                        LastError = ex.Message;
+                        LastPresentError = FormatPresentError(ex);
+                        if (Interlocked.Increment(ref _consecutiveProgramPresentErrors)
+                            >= MaxConsecutivePresentErrorsBeforeFailure)
+                            PresentLoopFailed = true;
+                    }
                 }
                 // P-33: the preview never waits — no frame-latency wait (waitMilliseconds: 0
                 // turns an unsignalled latency object into an immediate skip) and no vsync
                 // block (vsync: false) — so a busy or occluded preview window can only drop
                 // its own frames, never delay the program present above or stall this loop
                 // behind a wait for a display nobody is watching. The program present keeps
-                // its vsync and bounded wait exactly as before.
-                bool previewSubmitted = _surface.PresentFrame(frame.Texture, frame.ArraySlice, frame.Width, frame.Height, vsync: false, token,
-                    waitMilliseconds: 0);
-                if (previewSubmitted) Interlocked.Increment(ref _previewSubmitted);
-                else if (!token.IsCancellationRequested) Interlocked.Increment(ref _previewSkipped);
+                // its vsync and bounded wait exactly as before. A throwing preview likewise
+                // only drops its own frames (counted, never fatal — see
+                // ConsecutivePreviewPresentErrors).
+                try
+                {
+                    bool previewSubmitted = _surface.PresentFrame(frame.Texture, frame.ArraySlice, frame.Width, frame.Height, vsync: false, token,
+                        waitMilliseconds: 0);
+                    if (previewSubmitted)
+                    {
+                        Interlocked.Increment(ref _previewSubmitted);
+                        Interlocked.Exchange(ref _consecutivePreviewPresentErrors, 0);
+                    }
+                    else if (!token.IsCancellationRequested) Interlocked.Increment(ref _previewSkipped);
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    LastPresentError = FormatPresentError(ex);
+                    Interlocked.Increment(ref _consecutivePreviewPresentErrors);
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            LastError = ex.Message;
-            PresentLoopFailed = true;
         }
         finally
         {
