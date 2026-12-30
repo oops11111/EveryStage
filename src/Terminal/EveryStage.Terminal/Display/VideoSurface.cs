@@ -122,7 +122,9 @@ public sealed class VideoSurface : IDisposable
             {
                 return Presenter.PresentFrame(decodedTexture, arraySlice, frameWidth, frameHeight, vsync, cancellationToken, waitMilliseconds, pictureDim);
             }
-            catch (SharpGen.Runtime.SharpGenException ex) when (IsDeviceLost(ex.HResult))
+            // Present failures arrive stage-tagged (PresentStageException carrying the inner
+            // HRESULT); device-lost classification must recognize both shapes.
+            catch (Exception ex) when ((ex is SharpGen.Runtime.SharpGenException or PresentStageException) && IsDeviceLost(ex.HResult))
             {
                 ReportDeviceRemoved(ex.HResult);
                 throw;
@@ -144,7 +146,7 @@ public sealed class VideoSurface : IDisposable
             {
                 return Presenter.PresentBlack();
             }
-            catch (SharpGen.Runtime.SharpGenException ex) when (IsDeviceLost(ex.HResult))
+            catch (Exception ex) when ((ex is SharpGen.Runtime.SharpGenException or PresentStageException) && IsDeviceLost(ex.HResult))
             {
                 ReportDeviceRemoved(ex.HResult);
                 return false;

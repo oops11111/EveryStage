@@ -556,6 +556,21 @@ internal static class DocumentTests
             Require((dst.Left, dst.Top, dst.Width, dst.Height) == (x, y, width, height)
                 && src.Width == (mode == EveryStage.Rendering.VideoScaleMode.Fill ? 1440 : 1920), "Incorrect scaled video rectangle");
         }
+        // Present rectangle validation: ComputeRects output is always valid; hand-made
+        // empty/out-of-bounds rectangles are named with their values.
+        foreach (var mode in new[] { EveryStage.Rendering.VideoScaleMode.Fit, EveryStage.Rendering.VideoScaleMode.Fill,
+            EveryStage.Rendering.VideoScaleMode.Stretch, EveryStage.Rendering.VideoScaleMode.FitWidth })
+        {
+            var (src, dst) = EveryStage.Rendering.SwapChainPresenter.ComputeRects(mode, 1920, 1080, 400, 300);
+            Require(EveryStage.Rendering.SwapChainPresenter.ValidatePresentRects(src, dst, 1920, 1080, 400, 300) == null,
+                $"ComputeRects {mode} output rejected by ValidatePresentRects");
+        }
+        Require(EveryStage.Rendering.SwapChainPresenter.ValidatePresentRects(
+            new Vortice.Mathematics.RectI(0, 0, 0, 1080), new Vortice.Mathematics.RectI(0, 0, 400, 300), 1920, 1080, 400, 300) != null,
+            "Empty source rectangle accepted");
+        Require(EveryStage.Rendering.SwapChainPresenter.ValidatePresentRects(
+            new Vortice.Mathematics.RectI(0, 0, 1920, 1080), new Vortice.Mathematics.RectI(0, 0, 401, 300), 1920, 1080, 400, 300) != null,
+            "Out-of-bounds dest rectangle accepted");
         var gain = typeof(EveryStage.Rendering.Audio.AudioPlaybackClock).GetMethod("ApplyGain",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
         var bytes = new byte[] { 1, 2, 0, 64, 0, 192, 3, 4 };

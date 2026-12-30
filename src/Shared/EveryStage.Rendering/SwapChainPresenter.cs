@@ -32,6 +32,33 @@ public enum VideoColorMatrix
     Bt709,
 }
 
+/// <summary>A present-path failure tagged with the exact step that threw (2026-12-30 field
+/// evidence: a bare E_INVALIDARG from the first cast frame, with nothing in the log saying
+/// which D3D call rejected it). <see cref="Exception.HResult"/> carries the inner failure's
+/// HRESULT so existing device-lost classification keeps working on the wrapper, and the
+/// message names the stage plus the original exception type and message, so
+/// <c>CastReceiver</c>'s formatted <c>LastPresentError</c> points at the step directly.</summary>
+public sealed class PresentStageException : Exception
+{
+    public PresentStageException(string stage, Exception inner)
+        : base($"[{stage}] {inner.GetType().Name}: {inner.Message}", inner)
+    {
+        Stage = stage;
+        HResult = inner.HResult;
+    }
+
+    /// <summary>Parameter-validation failure detected before any driver call; the message
+    /// carries the offending values instead of a bare driver E_INVALIDARG.</summary>
+    public PresentStageException(string stage, string detail)
+        : base($"[{stage}] {detail}")
+    {
+        Stage = stage;
+        HResult = unchecked((int)0x80070057); // E_INVALIDARG, same code the driver would have used
+    }
+
+    public string Stage { get; }
+}
+
 /// <summary>
 /// Presents decoded NV12 DXVA output textures straight to the window's swap chain using the
 /// GPU video processor (ID3D11VideoProcessor), i.e. no ID3D11DeviceContext.Map / CPU readback and
@@ -188,6 +215,27 @@ public sealed class SwapChainPresenter : IDisposable
 
     private SharpGen.Runtime.Result? _pendingResizeFailure;
 
+    // Frame-latency wait deadlock self-heal (2026-12-30 field evidence): the waitable object
+    // is AutoReset, so a present that throws after the wait consumed the signal (the first
+    // cast frame's E_INVALIDARG) leaves it unsignalled forever — every later frame timed out
+    // in the wait and was skipped, 565 skips over 130 s with the error counter stuck at 1.
+    // Recovery is time-based, not count-based, so zero-wait preview calls (which skip
+    // legitimately whenever the swap chain is busy) are not mistaken for a deadlock: only
+    // when no present has succeeded for over a second may a caller bypass the wait and
+    // present directly, at most once per cooldown. A bypass that succeeds (including an
+    // occluded window's DXGI_STATUS_OCCLUDED) refreshes the success stamp and normal
+    // waiting resumes; a bypass that throws is retried after the cooldown, never per frame,
+    // so an occluded/minimized output is not busy-presented.
+    private static readonly TimeSpan PresentSuccessStaleAfter = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PresentBypassCooldown = TimeSpan.FromMilliseconds(250);
+    private ID3D11Texture2D? _validatedTexture;
+    private int _validatedArraySize;
+    private long _lastPresentSuccessTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+    private long _lastPresentBypassTimestamp;
+
+    private static TimeSpan ElapsedSince(long timestamp) =>
+        System.Diagnostics.Stopwatch.GetElapsedTime(timestamp);
+
     /// <summary>
     /// Blits one decoded frame (an NV12 texture-array slot from the DXVA decoder pool, identified
     /// by <paramref name="arraySlice"/>) directly onto the current back buffer, then presents.
@@ -199,24 +247,37 @@ public sealed class SwapChainPresenter : IDisposable
     /// </summary>
     public bool PresentFrame(ID3D11Texture2D decodedTexture, int arraySlice, int frameWidth, int frameHeight, bool vsync, CancellationToken cancellationToken = default, int waitMilliseconds = 250, double pictureDim = 1.0)
     {
-        // Bound the wait: an occluded/minimized output must not prevent stop or resize indefinitely.
-        if (!WaitForPresentReady(cancellationToken, waitMilliseconds)) return false;
-        if (_pendingResizeFailure is { } resizeFailure)
+        // Validate before the wait so an invalid frame never consumes the frame-ready signal.
+        ValidatePresentParameters(decodedTexture, arraySlice, frameWidth, frameHeight, pictureDim);
+        // Rectangles too: they are pure math on current sizes, so checking them here keeps
+        // every parameter failure ahead of the wait, not just the scalar ones.
+        (RectI Source, RectI Dest)? rects = null;
+        if (pictureDim > 0.0)
         {
-            _pendingResizeFailure = null;
-            resizeFailure.CheckError();
+            rects = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight);
+            if (ValidatePresentRects(rects.Value.Source, rects.Value.Dest, frameWidth, frameHeight, _outputWidth, _outputHeight) is { } rectProblem)
+                throw new PresentStageException("参数校验", rectProblem);
         }
+        // Bound the wait: an occluded/minimized output must not prevent stop or resize indefinitely.
+        if (!TryAcquirePresentSlot(cancellationToken, waitMilliseconds)) return false;
+        // A throw below may already have consumed the frame-ready signal; the stale-success
+        // bypass in TryAcquirePresentSlot is what lets a later frame retry instead of
+        // timing out in the wait forever.
+        ThrowPendingResizeFailure();
         if (pictureDim <= 0.0)
         {
             // Fully black: skip the blit entirely — the decoded texture is released by the caller —
             // and present black through this same swap chain, so the hold cannot flash the frame
             // back whatever the driver reports as its darkest brightness.
             PresentBlackout(vsync);
+            MarkPresentSucceeded();
             return true;
         }
-        EnsureProcessor(frameWidth, frameHeight);
+        Stage($"EnsureProcessor(in={frameWidth}x{frameHeight},out={_outputWidth}x{_outputHeight})",
+            () => EnsureProcessor(frameWidth, frameHeight));
 
-        using var inputView = CreateInputView(decodedTexture, arraySlice);
+        using var inputView = Stage($"CreateInputView(arraySlice={arraySlice})",
+            () => CreateInputView(decodedTexture, arraySlice));
 
         var stream = new VideoProcessorStream
         {
@@ -224,15 +285,18 @@ public sealed class SwapChainPresenter : IDisposable
             InputSurface = inputView,
         };
 
-        var (sourceRect, destRect) = ComputeRects(ScaleMode, frameWidth, frameHeight, _outputWidth, _outputHeight);
+        var (sourceRect, destRect) = rects!.Value; // computed and validated before the wait above
         // FlipDiscard gives no guarantee about prior contents. Clear each bordered frame
         // before the blit, without presenting an intermediate black frame. Leave Preview alone.
         if (ScaleMode != VideoScaleMode.FitWidth && (destRect.Width < _outputWidth || destRect.Height < _outputHeight))
-            ClearBackBuffer();
-        _videoContext.VideoProcessorSetStreamSourceRect(_processor!, 0, true, sourceRect);
-        _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destRect);
+            Stage("ClearBackBuffer", ClearBackBuffer);
+        Stage("VideoProcessorSetStreamSourceRect",
+            () => _videoContext.VideoProcessorSetStreamSourceRect(_processor!, 0, true, sourceRect));
+        Stage("VideoProcessorSetStreamDestRect",
+            () => _videoContext.VideoProcessorSetStreamDestRect(_processor!, 0, true, destRect));
         ApplyBrightnessFilter(pictureDim);
-        _videoContext.VideoProcessorBlt(_processor!, _outputView!, 0, 1, new[] { stream });
+        Stage("VideoProcessorBlt",
+            () => _videoContext.VideoProcessorBlt(_processor!, _outputView!, 0, 1, new[] { stream }));
 
         // Result checked, not discarded. Vortice returns the HRESULT rather than throwing, so the
         // previous bare call swallowed DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET entirely: a
@@ -241,7 +305,8 @@ public sealed class SwapChainPresenter : IDisposable
         // pipeline already guards against on the decode side. CheckError only throws on a failed HRESULT,
         // so the success-category DXGI_STATUS_OCCLUDED (window minimised or covered, entirely normal)
         // still passes through untouched.
-        _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError();
+        Stage("Present", () => _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError());
+        MarkPresentSucceeded();
         return true;
     }
 
@@ -251,33 +316,104 @@ public sealed class SwapChainPresenter : IDisposable
     /// throw exactly like <see cref="PresentFrame"/>'s, for the caller to classify.</summary>
     public bool PresentBlack(bool vsync = true, CancellationToken cancellationToken = default, int waitMilliseconds = 250)
     {
-        if (!WaitForPresentReady(cancellationToken, waitMilliseconds)) return false;
-        if (_pendingResizeFailure is { } resizeFailure)
-        {
-            _pendingResizeFailure = null;
-            resizeFailure.CheckError();
-        }
+        if (_outputWidth <= 0 || _outputHeight <= 0)
+            throw new PresentStageException("参数校验", $"输出尺寸非法 out={_outputWidth}x{_outputHeight}");
+        if (!TryAcquirePresentSlot(cancellationToken, waitMilliseconds)) return false;
+        ThrowPendingResizeFailure();
         PresentBlackout(vsync);
+        MarkPresentSucceeded();
         return true;
     }
 
+    /// <summary>Runs one present-path step, tagging any failure with the step name. Already
+    /// tagged failures pass through untouched so nested stages keep the innermost step.</summary>
+    private static void Stage(string stage, Action action)
+    {
+        try { action(); }
+        catch (PresentStageException) { throw; }
+        catch (Exception ex) { throw new PresentStageException(stage, ex); }
+    }
+
+    private static T Stage<T>(string stage, Func<T> action)
+    {
+        try { return action(); }
+        catch (PresentStageException) { throw; }
+        catch (Exception ex) { throw new PresentStageException(stage, ex); }
+    }
+
+    private void ThrowPendingResizeFailure()
+    {
+        if (_pendingResizeFailure is not { } resizeFailure) return;
+        _pendingResizeFailure = null;
+        Stage($"ResizeBuffers(out={_outputWidth}x{_outputHeight})", () => resizeFailure.CheckError());
+    }
+
+    private void ValidatePresentParameters(ID3D11Texture2D decodedTexture, int arraySlice, int frameWidth, int frameHeight, double pictureDim)
+    {
+        if (_outputWidth <= 0 || _outputHeight <= 0)
+            throw new PresentStageException("参数校验", $"输出尺寸非法 out={_outputWidth}x{_outputHeight}");
+        if (pictureDim <= 0.0) return; // blackout path never touches the frame
+        if (decodedTexture == null)
+            throw new PresentStageException("参数校验", "解码纹理为空");
+        if (frameWidth <= 0 || frameHeight <= 0)
+            throw new PresentStageException("参数校验", $"帧尺寸非法 frame={frameWidth}x{frameHeight} out={_outputWidth}x{_outputHeight}");
+        // One-entry cache: decoder pool textures repeat frame to frame, no per-frame GetDesc.
+        if (!ReferenceEquals(_validatedTexture, decodedTexture))
+        {
+            _validatedArraySize = Stage("参数校验(texture.Description)", () => (int)decodedTexture.Description.ArraySize);
+            _validatedTexture = decodedTexture;
+        }
+        int arraySize = _validatedArraySize;
+        if (arraySlice < 0 || arraySlice >= arraySize)
+            throw new PresentStageException("参数校验", $"arraySlice={arraySlice} 超出纹理数组大小 {arraySize} frame={frameWidth}x{frameHeight}");
+    }
+
+    /// <summary>Pure rectangle sanity check for <see cref="ComputeRects"/> output: both
+    /// rectangles non-empty and inside their bounds. Null when valid, else a description
+    /// carrying the offending values. Public so the math is testable without a GPU.</summary>
+    public static string? ValidatePresentRects(RectI source, RectI dest, int frameWidth, int frameHeight, int outputWidth, int outputHeight)
+    {
+        if (source.Width <= 0 || source.Height <= 0 || source.Left < 0 || source.Top < 0
+            || source.Left + source.Width > frameWidth || source.Top + source.Height > frameHeight)
+            return $"source 矩形非法 source=({source.Left},{source.Top},{source.Width}x{source.Height}) frame={frameWidth}x{frameHeight}";
+        if (dest.Width <= 0 || dest.Height <= 0 || dest.Left < 0 || dest.Top < 0
+            || dest.Left + dest.Width > outputWidth || dest.Top + dest.Height > outputHeight)
+            return $"dest 矩形非法 dest=({dest.Left},{dest.Top},{dest.Width}x{dest.Height}) out={outputWidth}x{outputHeight}";
+        return null;
+    }
+
+    private void MarkPresentSucceeded() =>
+        _lastPresentSuccessTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+
     /// <summary>Bounds the wait on the frame-latency waitable object: an occluded/minimized output
-    /// must not prevent stop or resize indefinitely. False when the wait expired or was cancelled.</summary>
-    private bool WaitForPresentReady(CancellationToken cancellationToken, int waitMilliseconds)
+    /// must not prevent stop or resize indefinitely. False when the wait expired or was cancelled.
+    /// Deadlock self-heal: when no present has succeeded for over
+    /// <see cref="PresentSuccessStaleAfter"/> the signal may have been consumed by a present
+    /// that then threw and will never be re-signalled, so one caller per
+    /// <see cref="PresentBypassCooldown"/> bypasses the wait and presents directly. The
+    /// time-based gate (not a timeout count) keeps zero-wait preview skips — normal whenever
+    /// the swap chain is busy — from triggering bypasses while presents are succeeding.</summary>
+    private bool TryAcquirePresentSlot(CancellationToken cancellationToken, int waitMilliseconds)
     {
         if (_frameReady == null) return true;
-        bool ready = cancellationToken.CanBeCanceled
+        if (cancellationToken.IsCancellationRequested) return false;
+        bool ready = Stage("等待帧就绪", () => cancellationToken.CanBeCanceled
             ? WaitHandle.WaitAny(new[] { _frameReady, cancellationToken.WaitHandle }, waitMilliseconds) == 0
-            : _frameReady.WaitOne(waitMilliseconds);
-        return ready && !cancellationToken.IsCancellationRequested;
+            : _frameReady.WaitOne(waitMilliseconds));
+        if (ready) return !cancellationToken.IsCancellationRequested;
+        if (cancellationToken.IsCancellationRequested) return false;
+        if (ElapsedSince(_lastPresentSuccessTimestamp) < PresentSuccessStaleAfter) return false;
+        if (_lastPresentBypassTimestamp != 0 && ElapsedSince(_lastPresentBypassTimestamp) < PresentBypassCooldown) return false;
+        _lastPresentBypassTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        return true;
     }
 
     /// <summary>Clears the current back buffer to black and presents it. The buffer is what the
     /// overlay plane scans out, so this black reaches the screen by the same path as the video.</summary>
     private void PresentBlackout(bool vsync)
     {
-        ClearBackBuffer();
-        _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError();
+        Stage("ClearBackBuffer", ClearBackBuffer);
+        Stage("Present(blackout)", () => _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None).CheckError());
     }
 
     private void ClearBackBuffer()
@@ -390,8 +526,9 @@ public sealed class SwapChainPresenter : IDisposable
             Usage = VideoUsage.PlaybackNormal,
         };
 
-        _enumerator = _videoDevice.CreateVideoProcessorEnumerator(contentDesc);
-        _processor = _videoDevice.CreateVideoProcessor(_enumerator, 0);
+        _enumerator = Stage($"CreateVideoProcessorEnumerator(in={frameWidth}x{frameHeight},out={_outputWidth}x{_outputHeight})",
+            () => _videoDevice.CreateVideoProcessorEnumerator(contentDesc));
+        _processor = Stage("CreateVideoProcessor", () => _videoDevice.CreateVideoProcessor(_enumerator, 0));
         _inputWidth = frameWidth;
         _inputHeight = frameHeight;
 
@@ -401,12 +538,13 @@ public sealed class SwapChainPresenter : IDisposable
         // lines up, BT.601 below. Device casts are converted to NV12 by the Caster with D3D11's default
         // (BT.601) and must be read back the same way, whatever their size.
         bool bt709 = ColorMatrix == VideoColorMatrix.Bt709 || (ColorMatrix == VideoColorMatrix.Auto && frameHeight >= 720);
-        _videoContext.VideoProcessorSetStreamColorSpace(_processor, 0, new VideoProcessorColorSpace
+        Stage("VideoProcessorSetStreamColorSpace", () => _videoContext.VideoProcessorSetStreamColorSpace(_processor, 0, new VideoProcessorColorSpace
         {
             YCbCr_Matrix = bt709 ? 1u : 0u,
             Nominal_Range = 1, // D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235
-        });
-        _videoContext.VideoProcessorSetOutputColorSpace(_processor, new VideoProcessorColorSpace { RGB_Range = 0 }); // 0-255
+        }));
+        Stage("VideoProcessorSetOutputColorSpace",
+            () => _videoContext.VideoProcessorSetOutputColorSpace(_processor, new VideoProcessorColorSpace { RGB_Range = 0 })); // 0-255
         _appliedColorMatrix = ColorMatrix;
 
         // A new processor starts with no filter state: (re)query whether its Brightness filter
@@ -416,7 +554,7 @@ public sealed class SwapChainPresenter : IDisposable
         // The enumerator now exists; (re)build the output view that CreateOutputView() deferred
         // in the constructor (and after every Resize()) while _enumerator was still null.
         _outputView?.Dispose();
-        CreateOutputView();
+        Stage("CreateVideoProcessorOutputView", CreateOutputView);
     }
 
     private ID3D11VideoProcessorInputView CreateInputView(ID3D11Texture2D texture, int arraySlice)
