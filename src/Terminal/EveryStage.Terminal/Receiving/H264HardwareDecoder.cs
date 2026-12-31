@@ -244,50 +244,64 @@ public sealed class H264HardwareDecoder : IDisposable
     {
         IntPtr deviceHandle = IntPtr.Zero;
         IMFMediaEventGenerator? events = null;
+        // Step tag for the candidate diagnostic: 2026-12-31 four enumerated candidates all
+        // failed with bare E_NOTIMPL and the log could not say which setup step threw it.
+        string step = "unlock";
         try
         {
             // ORDER IS LOAD-BEARING FROM HERE DOWN.
             // 1. Unlock first. Until this is set a hardware MFT rejects everything below with
             //    MF_E_TRANSFORM_ASYNC_LOCKED, including the attribute reads on the next line.
             UnlockAsyncProcessing(decoder);
+            step = "read-async-flag";
             bool isAsynchronous = ReportsAsynchronous(decoder);
+            step = "low-latency";
             RequestLowLatency(decoder);
 
             // 2. Refuse a transform that cannot take a DXGI device manager at all, rather than
             //    handing it one anyway and hoping. MF_SA_D3D11_AWARE == TRUE is the documented
             //    precondition for MFT_MESSAGE_SET_D3D_MANAGER.
+            step = "require-d3d11-aware";
             RequireD3D11Aware(decoder);
 
             // 3. Device manager BEFORE the media types: the MFT works out its hardware
             //    configuration inside SetInputType and needs the manager already in hand. This is
             //    the ordering whose absence degrades silently to software decoding.
+            step = "bind-device-manager";
             BindDeviceManager(decoder, gpu);
+            step = "output-stream-alloc-attrs";
             ConfigureOutputStreamAllocation(decoder);
 
             // 4. Types last. A hardware decoder holding a manager but with no usable D3D11
             //    configuration answers MF_E_UNSUPPORTED_D3D_TYPE here.
+            step = "input-type";
             ConfigureInputType(decoder, width, height);
+            step = "output-type";
             ConfigureNv12OutputType(decoder);
 
+            step = "output-stream-info";
             bool ownSamples = OutputProvidesOwnSamples(decoder);
 
             // Opened once and tested per frame (see EnsureDeviceStillValid).
+            step = "open-device-handle";
             gpu.DeviceManager.OpenDeviceHandle(out deviceHandle);
 
+            step = "event-generator";
             if (isAsynchronous) events = decoder.QueryInterface<IMFMediaEventGenerator>();
 
+            step = "begin-streaming";
             decoder.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
             decoder.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
             return (decoder, events, isAsynchronous, ownSamples, deviceHandle);
         }
-        catch
+        catch (Exception ex)
         {
             if (deviceHandle != IntPtr.Zero)
             {
                 try { gpu.DeviceManager.CloseDeviceHandle(deviceHandle); } catch (Exception) { }
             }
             events?.Dispose();
-            throw;
+            throw new InvalidOperationException($"[step={step}] {ex.Message}", ex);
         }
     }
 
@@ -680,12 +694,13 @@ public sealed class H264HardwareDecoder : IDisposable
 
     private static void UnlockAsyncProcessing(IMFTransform decoder)
     {
-        using var attributes = decoder.Attributes;
         // Set unconditionally rather than only when MF_TRANSFORM_ASYNC reads TRUE: reading that
         // attribute is itself one of the calls a locked MFT may refuse, and a synchronous transform
-        // simply ignores an attribute it never checks. Same call and same reasoning as
-        // H264HardwareEncoder.UnlockAsyncProcessing and AacAudioDecoder.UnlockAsyncProcessingIfNeeded.
-        attributes.Set(MF_TRANSFORM_ASYNC_UNLOCK, 1u);
+        // simply ignores an attribute it never checks. But a synchronous MFT may have no attribute
+        // store at all — GetAttributes then throws E_NOTIMPL (2026-12-31: all four enumerated
+        // candidates on a GPU Terminal died here with bare 0x80004001 before any real setup ran).
+        // UnlockAsyncIfSupported tolerates exactly that, same as the audio paths.
+        MediaFoundationHelpers.UnlockAsyncIfSupported(decoder);
     }
 
     /// <summary>MF_LOW_LATENCY: without it an H.264 decoder may hold several decoded frames back for
@@ -704,14 +719,22 @@ public sealed class H264HardwareDecoder : IDisposable
 
     private static bool ReportsAsynchronous(IMFTransform decoder)
     {
-        using var attributes = decoder.Attributes;
-        return ReadUInt32(attributes, MF_TRANSFORM_ASYNC, 0u) != 0u;
+        // No attribute store (E_NOTIMPL) means a synchronous transform by definition.
+        IMFAttributes attributes;
+        try { attributes = decoder.Attributes; }
+        catch (Exception ex) when (ex.HResult == unchecked((int)0x80004001)) { return false; }
+        using (attributes) return ReadUInt32(attributes, MF_TRANSFORM_ASYNC, 0u) != 0u;
     }
 
     private static void RequireD3D11Aware(IMFTransform decoder)
     {
-        using var attributes = decoder.Attributes;
-        if (ReadUInt32(attributes, MF_SA_D3D11_AWARE, 0u) == 0u)
+        // No attribute store (E_NOTIMPL) cannot report MF_SA_D3D11_AWARE: refuse with the
+        // same clear message instead of a bare 0x80004001.
+        IMFAttributes? attributes = null;
+        try { attributes = decoder.Attributes; }
+        catch (Exception ex) when (ex.HResult == unchecked((int)0x80004001)) { }
+        using (attributes)
+        if (attributes == null || ReadUInt32(attributes, MF_SA_D3D11_AWARE, 0u) == 0u)
         {
             throw new NotSupportedException(
                 "The enumerated H.264 decoder MFT does not report MF_SA_D3D11_AWARE, so it cannot accept a DXGI device manager and cannot decode into D3D11 textures. Refusing to continue rather than silently decoding through system memory.");

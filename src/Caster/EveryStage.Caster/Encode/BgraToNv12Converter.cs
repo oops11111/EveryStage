@@ -113,7 +113,11 @@ public sealed class BgraToNv12Converter : IDisposable
             Format = Format.NV12,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.RenderTarget,
+            // RenderTarget for the video-processor output view; VideoEncoder because this
+            // texture is handed to the hardware encoder MFT as a DXGI surface buffer
+            // (2026-12-31: hardware encoder accepted setup, then produced nothing and the
+            // session fell back to software encoding every time).
+            BindFlags = BindFlags.RenderTarget | BindFlags.VideoEncoder,
             CPUAccessFlags = CpuAccessFlags.None,
         };
         _outputTexture = _gpu.Device.CreateTexture2D(textureDesc);

@@ -670,6 +670,7 @@ public sealed class LiveCastSession : IDisposable
             encoder = "software",
             framesCaptured = FramesCaptured,
             accessUnitsSent = AccessUnitsSent,
+            encoderDiagnostics = silent.EncoderDiagnosticsSummary,
         });
         StatsUpdated?.Invoke();
         return replacement;

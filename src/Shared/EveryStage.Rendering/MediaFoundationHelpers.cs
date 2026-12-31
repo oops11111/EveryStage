@@ -120,7 +120,7 @@ public static class MediaFoundationHelpers
                 {
                     string name = FriendlyName(activation);
                     // Unnamed candidates cannot be told apart, so they are never deduped.
-                    if (name != "(unnamed)" && failedNames.Contains(name)) continue;
+                    if (!name.StartsWith("(unnamed", StringComparison.Ordinal) && failedNames.Contains(name)) continue;
 
                     IMFTransform transform;
                     try
@@ -166,11 +166,22 @@ public static class MediaFoundationHelpers
 
     private static string FriendlyName(IMFActivate activation)
     {
+        // GetString first, GetAllocatedString as fallback (2026-12-31: every candidate on a
+        // real Terminal read back "(unnamed)" through GetString alone). When neither yields a
+        // name, the adapter LUID still tells candidates apart in the diagnostic.
         try
         {
             string name = activation.GetString(MftFriendlyName);
-            return string.IsNullOrWhiteSpace(name) ? "(unnamed)" : name;
+            if (!string.IsNullOrWhiteSpace(name)) return name;
         }
+        catch (Exception) { }
+        try
+        {
+            string? name = activation.GetAllocatedString(MftFriendlyName);
+            if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch (Exception) { }
+        try { return $"(unnamed adapter=0x{activation.GetUInt64(MftEnumAdapterLuid):X})"; }
         catch (Exception) { return "(unnamed)"; }
     }
 

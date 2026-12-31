@@ -61,6 +61,28 @@ public sealed class H264HardwareEncoder : IDisposable
     private readonly D3D11Device _gpu;
     private int _encodeLoopFailed;
 
+    // Silent-hardware-encoder diagnostics (2026-12-31: hardware encoder accepted setup,
+    // produced nothing, session fell back to software every time with no record of whether
+    // NeedInput events ever arrived or ProcessInput was ever called). Counters only;
+    // LiveCastSession reads EncoderDiagnosticsSummary into the cast_encoder_fallback log.
+    private int _needInputEvents;
+    private int _haveOutputEvents;
+    private int _otherEvents;
+    private int _processInputAccepted;
+    private int _processInputRejected;
+    private volatile string _lastProcessInputResult = "none";
+    private volatile string _firstInputTextureDescription = "none";
+    private bool _isAsynchronous;
+
+    /// <summary>One-line encoder activity summary for the session log: async or sync MFT,
+    /// event counts, ProcessInput outcomes and the first input texture's description.</summary>
+    public string EncoderDiagnosticsSummary =>
+        $"async={_isAsynchronous} needInput={Volatile.Read(ref _needInputEvents)} "
+        + $"haveOutput={Volatile.Read(ref _haveOutputEvents)} otherEvents={Volatile.Read(ref _otherEvents)} "
+        + $"processInputAccepted={Volatile.Read(ref _processInputAccepted)} "
+        + $"processInputRejected={Volatile.Read(ref _processInputRejected)} "
+        + $"lastProcessInput={_lastProcessInputResult} firstInputTexture={_firstInputTextureDescription}";
+
     /// <summary>True once the encoder's event loop has died (MFT error event, lost GPU device): no access
     /// unit will ever be produced again. The decoder's <c>DecodeLoopFailed</c> twin — without it the
     /// capture loop kept capturing into a dead encoder forever, the cast looking "running" (audit A-21).</summary>
@@ -99,7 +121,7 @@ public sealed class H264HardwareEncoder : IDisposable
         // here with "No matching Media Foundation transform was found."; it now falls back to Windows'
         // own software H.264 encoder (synchronous, fed from system memory: more CPU, same stream).
         Exception? hardwareFailure = null;
-        (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning)? opened = null;
+        (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning, bool IsAsynchronous)? opened = null;
         if (forceSoftware) hardwareFailure = new InvalidOperationException("显卡编码器没有输出画面，已改用软件编码。");
         else
         {
@@ -133,8 +155,13 @@ public sealed class H264HardwareEncoder : IDisposable
         _events = encoderParts.Events;
         _outputProvidesOwnSamples = encoderParts.OwnSamples;
         TuningSummary = encoderParts.Tuning;
+        _isAsynchronous = encoderParts.IsAsynchronous;
 
-        _eventLoopTask = UsesSoftwareEncoder ? Task.Run(() => RunSyncLoop(_cts.Token)) : Task.Run(() => RunEventLoop(_cts.Token));
+        // A hardware candidate that does not report MF_TRANSFORM_ASYNC never raises
+        // NeedInput/HaveOutput events; running the event loop for it is exactly the silent
+        // no-output failure seen 2026-12-31. Sync MFTs (software, or sync hardware) take
+        // the synchronous loop instead.
+        _eventLoopTask = _isAsynchronous ? Task.Run(() => RunEventLoop(_cts.Token)) : Task.Run(() => RunSyncLoop(_cts.Token));
     }
 
     /// <summary>Queues one NV12 frame for encoding. Ownership of <paramref name="texture"/> passes
@@ -200,15 +227,21 @@ public sealed class H264HardwareEncoder : IDisposable
 
                     if (eventType == MediaEventTypes.TransformNeedInput)
                     {
+                        Interlocked.Increment(ref _needInputEvents);
                         HandleNeedInput(token);
                     }
                     else if (eventType == MediaEventTypes.TransformHaveOutput)
                     {
+                        Interlocked.Increment(ref _haveOutputEvents);
                         HandleHaveOutput();
                     }
                     else if (eventType == MediaEventTypes.Error)
                     {
                         throw new InvalidOperationException("H.264 encoder MFT reported an error event.");
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref _otherEvents);
                     }
                 }
                 // Other event types (drain complete, etc.) are ignored — this encoder never calls
@@ -294,8 +327,21 @@ public sealed class H264HardwareEncoder : IDisposable
                     // verify which form Vortice actually exposes.
                     // A capture time, when given, must still increase strictly for the encoder.
                     StampSample(sample, frame.SampleTime);
-
-                    _encoder.ProcessInput(InputStreamId, sample, 0);
+                    NoteFirstInputTexture(frame.Texture);
+                    try
+                    {
+                        _encoder.ProcessInput(InputStreamId, sample, 0);
+                        Interlocked.Increment(ref _processInputAccepted);
+                        _lastProcessInputResult = "ok";
+                    }
+                    catch (Exception ex)
+                    {
+                        // MF_E_NOTACCEPTING and friends: count and drop this frame instead of
+                        // killing the loop — the diagnostic summary separates "never asked"
+                        // from "asked but refused".
+                        Interlocked.Increment(ref _processInputRejected);
+                        _lastProcessInputResult = $"{ex.GetType().Name} 0x{ex.HResult:X8}";
+                    }
                 }
             }
         }
@@ -385,11 +431,24 @@ public sealed class H264HardwareEncoder : IDisposable
                 if (!_pendingFrames.TryDequeue(out var frame)) continue;
 
                 IMFSample sample;
-                using (frame.Texture) sample = ReadBack(frame.Texture, frame.ArraySlice, ref staging, ref frameBytes);
+                using (frame.Texture)
+                    sample = UsesSoftwareEncoder
+                        ? ReadBack(frame.Texture, frame.ArraySlice, ref staging, ref frameBytes)
+                        : WrapDxgiTexture(frame.Texture, frame.ArraySlice);
                 using (sample)
                 {
                     StampSample(sample, frame.SampleTime);
-                    _encoder.ProcessInput(InputStreamId, sample, 0);
+                    try
+                    {
+                        _encoder.ProcessInput(InputStreamId, sample, 0);
+                        Interlocked.Increment(ref _processInputAccepted);
+                        _lastProcessInputResult = "ok";
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.Increment(ref _processInputRejected);
+                        _lastProcessInputResult = $"{ex.GetType().Name} 0x{ex.HResult:X8}";
+                    }
                 }
                 while (!token.IsCancellationRequested && HandleHaveOutput()) { }
             }
@@ -402,6 +461,32 @@ public sealed class H264HardwareEncoder : IDisposable
         finally
         {
             staging?.Dispose();
+        }
+    }
+
+    private void NoteFirstInputTexture(ID3D11Texture2D texture)
+    {
+        if (_firstInputTextureDescription != "none") return;
+        try
+        {
+            var desc = texture.Description;
+            _firstInputTextureDescription =
+                $"{desc.Format} {desc.Width}x{desc.Height} array={desc.ArraySize} bind=0x{(uint)desc.BindFlags:X} usage={desc.Usage}";
+        }
+        catch (Exception) { _firstInputTextureDescription = "unreadable"; }
+    }
+
+    /// <summary>Wraps one NV12 texture as a DXGI-surface sample for a synchronous hardware
+    /// encoder (the async path builds the same sample inline in HandleNeedInput).</summary>
+    private IMFSample WrapDxgiTexture(ID3D11Texture2D texture, int arraySlice)
+    {
+        NoteFirstInputTexture(texture);
+        var buffer = MediaFactory.MFCreateDXGISurfaceBuffer(typeof(ID3D11Texture2D).GUID, texture, (uint)arraySlice, false);
+        using (buffer)
+        {
+            var sample = MediaFactory.MFCreateSample();
+            sample.AddBuffer(buffer);
+            return sample;
         }
     }
 
@@ -544,7 +629,7 @@ public sealed class H264HardwareEncoder : IDisposable
     /// (fed GPU textures through the DXGI device manager); the software path is Windows' synchronous
     /// encoder, fed NV12 read back into system memory by <see cref="RunSyncLoop"/>. Balanced
     /// MFStartup/MFShutdown on every failure path.</summary>
-    private static (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning) Open(
+    private static (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning, bool IsAsynchronous) Open(
         bool hardware, D3D11Device gpu, int width, int height, int frameRateNumerator, int bitrateBps)
     {
         MediaFactory.MFStartup().CheckError();
@@ -594,15 +679,19 @@ public sealed class H264HardwareEncoder : IDisposable
     /// <summary>Full setup for one encoder candidate. On failure cleans up everything except
     /// the transform itself (the enumeration helper disposes that) and rethrows, so the next
     /// candidate can be tried.</summary>
-    private static (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning) ConfigureEncoder(
+    private static (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning, bool IsAsynchronous) ConfigureEncoder(
         IMFTransform encoder, bool hardware, D3D11Device gpu, int width, int height, int frameRateNumerator, int bitrateBps)
     {
         IMFMediaEventGenerator? events = null;
+        bool isAsynchronous = false;
+        string step = "unlock";
         try
         {
             if (hardware)
             {
                 UnlockAsyncProcessing(encoder);
+                step = "read-async-flag";
+                isAsynchronous = ReportsAsynchronous(encoder);
 
                 // ORDER IS LOAD-BEARING. An MFT works out whether a D3D11 hardware configuration
                 // is available while the media types are being negotiated, so the DXGI device
@@ -610,38 +699,59 @@ public sealed class H264HardwareEncoder : IDisposable
                 // afterwards the transform negotiates a software configuration and every frame
                 // round-trips through system memory. Same fix applied on the decode side in
                 // Terminal's H264HardwareDecoder.
+                step = "require-d3d11-aware";
                 RequireD3D11Aware(encoder);
+                step = "bind-device-manager";
                 BindDeviceManager(encoder, gpu);
             }
 
             // Before the media types: several encoders only honour GOP size / B-frame count while
             // negotiating them.
+            step = "tuning";
             string tuning = (hardware ? "encoder=hardware " : "encoder=software ") + ApplyLowLatencySettings(encoder, frameRateNumerator, bitrateBps);
+            step = "output-type";
             ConfigureOutputType(encoder, width, height, frameRateNumerator, bitrateBps);
+            step = "input-type";
             ConfigureInputType(encoder, width, height, frameRateNumerator);
 
+            step = "output-stream-info";
             bool ownSamples = OutputProvidesOwnSamples(encoder);
-            if (hardware) events = encoder.QueryInterface<IMFMediaEventGenerator>();
+            step = "event-generator";
+            if (isAsynchronous) events = encoder.QueryInterface<IMFMediaEventGenerator>();
 
+            step = "begin-streaming";
             encoder.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
             encoder.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
-            return (encoder, events, ownSamples, tuning);
+            return (encoder, events, ownSamples, tuning, isAsynchronous);
         }
-        catch
+        catch (Exception ex)
         {
             events?.Dispose();
-            throw;
+            throw new InvalidOperationException($"[step={step}] {ex.Message}", ex);
         }
     }
 
     private static void UnlockAsyncProcessing(IMFTransform encoder)
     {
-        using var attributes = encoder.Attributes;
         // Only meaningful if the MFT actually reports itself as async; setting the unlock
         // attribute on a synchronous MFT is harmless but pointless. Not conditioned on
         // MF_TRANSFORM_ASYNC here — setting the unlock unconditionally is the common pattern in MF
-        // sample code, since a sync MFT simply ignores an attribute it doesn't check.
-        attributes.Set(MF_TRANSFORM_ASYNC_UNLOCK, 1u);
+        // sample code, since a sync MFT simply ignores an attribute it doesn't check. A sync
+        // MFT may have no attribute store at all (GetAttributes throws E_NOTIMPL), which
+        // UnlockAsyncIfSupported tolerates.
+        MediaFoundationHelpers.UnlockAsyncIfSupported(encoder);
+    }
+
+    private static bool ReportsAsynchronous(IMFTransform encoder)
+    {
+        IMFAttributes attributes;
+        try { attributes = encoder.Attributes; }
+        catch (Exception ex) when (ex.HResult == unchecked((int)0x80004001)) { return false; }
+        using (attributes)
+        {
+            try { return attributes.GetUInt32(MF_TRANSFORM_ASYNC) != 0u; }
+            catch (Exception) { return false; } // absent reads as MF_E_ATTRIBUTENOTFOUND: sync
+        }
     }
 
     private static void ConfigureOutputType(IMFTransform encoder, int width, int height, int frameRateNumerator, int bitrateBps)
@@ -802,9 +912,12 @@ public sealed class H264HardwareEncoder : IDisposable
     /// is the documented precondition for that message.</summary>
     private static void RequireD3D11Aware(IMFTransform encoder)
     {
-        using var attributes = encoder.Attributes;
+        IMFAttributes? attributes = null;
+        try { attributes = encoder.Attributes; }
+        catch (Exception ex) when (ex.HResult == unchecked((int)0x80004001)) { }
+        using var attributesScope = attributes;
         uint aware;
-        try { aware = attributes.GetUInt32(MF_SA_D3D11_AWARE); }
+        try { aware = attributes?.GetUInt32(MF_SA_D3D11_AWARE) ?? 0u; }
         catch (Exception) { aware = 0u; } // absent reads as MF_E_ATTRIBUTENOTFOUND
         if (aware == 0u)
         {
