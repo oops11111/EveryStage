@@ -230,6 +230,7 @@ public sealed class SwapChainPresenter : IDisposable
     private static readonly TimeSpan PresentBypassCooldown = TimeSpan.FromMilliseconds(250);
     private ID3D11Texture2D? _validatedTexture;
     private int _validatedArraySize;
+    private string _validatedTextureDescription = "";
     private long _lastPresentSuccessTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
     private long _lastPresentBypassTimestamp;
 
@@ -276,7 +277,7 @@ public sealed class SwapChainPresenter : IDisposable
         Stage($"EnsureProcessor(in={frameWidth}x{frameHeight},out={_outputWidth}x{_outputHeight})",
             () => EnsureProcessor(frameWidth, frameHeight));
 
-        using var inputView = Stage($"CreateInputView(arraySlice={arraySlice})",
+        using var inputView = Stage($"CreateInputView(arraySlice={arraySlice},tex={_validatedTextureDescription})",
             () => CreateInputView(decodedTexture, arraySlice));
 
         var stream = new VideoProcessorStream
@@ -358,9 +359,15 @@ public sealed class SwapChainPresenter : IDisposable
         if (frameWidth <= 0 || frameHeight <= 0)
             throw new PresentStageException("参数校验", $"帧尺寸非法 frame={frameWidth}x{frameHeight} out={_outputWidth}x{_outputHeight}");
         // One-entry cache: decoder pool textures repeat frame to frame, no per-frame GetDesc.
+        // The description summary rides along so a CreateInputView failure names the texture
+        // (format/size/array/bind flags) in its stage tag — the 2026-12-31 cast E_INVALIDARG
+        // was exactly that call, and the bind flags were the missing evidence.
         if (!ReferenceEquals(_validatedTexture, decodedTexture))
         {
-            _validatedArraySize = Stage("参数校验(texture.Description)", () => (int)decodedTexture.Description.ArraySize);
+            var description = Stage("参数校验(texture.Description)", () => decodedTexture.Description);
+            _validatedArraySize = (int)description.ArraySize;
+            _validatedTextureDescription =
+                $"{description.Format} {description.Width}x{description.Height} array={description.ArraySize} bind=0x{(uint)description.BindFlags:X}";
             _validatedTexture = decodedTexture;
         }
         int arraySize = _validatedArraySize;

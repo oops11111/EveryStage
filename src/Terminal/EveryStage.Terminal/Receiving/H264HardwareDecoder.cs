@@ -53,11 +53,13 @@ public sealed class H264HardwareDecoder : IDisposable
     /// one presenting, and a few in flight between them.</summary>
     private const uint MinimumOutputSampleCount = 6;
 
-    /// <summary>D3D11_BIND_DECODER. Deliberately the only bind flag set: SwapChainPresenter consumes
-    /// these textures through ID3D11VideoProcessor (VideoProcessorInputView), which needs no shader
-    /// resource binding, and demanding D3D11_BIND_SHADER_RESOURCE on an NV12 decoder texture array
-    /// is exactly the kind of extra constraint a driver is entitled to refuse outright.</summary>
-    private const uint DecoderBindFlags = 0x200;
+    /// <summary>D3D11_BIND_DECODER | D3D11_BIND_SHADER_RESOURCE. The shader-resource flag is required:
+    /// with D3D11_BIND_DECODER alone (0x200) the terminal's driver refused
+    /// CreateVideoProcessorInputView on these textures with E_INVALIDARG (real-machine cast log
+    /// 2026-12-31, stage-tagged [CreateInputView(arraySlice=0)]), so no cast frame ever presented,
+    /// while local playback through the SourceReader's own allocation was fine. SwapChainPresenter
+    /// consumes the textures through ID3D11VideoProcessor, which reads them as shader resources.</summary>
+    private const uint DecoderBindFlags = 0x208;
 
     private readonly D3D11Device _gpu;
     private readonly IMFTransform _decoder;
