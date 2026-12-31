@@ -402,7 +402,9 @@ public sealed class ScreenCaptureSource : IDisposable
             Format = Format.B8G8R8A8_UNorm,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.ShaderResource,
+            // This texture is a video-processor input (pointer compositing): bind flags must include
+            // DECODER/VIDEO_ENCODER/RENDER_TARGET/UAV or be 0; ShaderResource alone is E_INVALIDARG.
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
             CPUAccessFlags = CpuAccessFlags.None,
         };
         var handle = GCHandle.Alloc(_pointerBgra!, GCHandleType.Pinned);

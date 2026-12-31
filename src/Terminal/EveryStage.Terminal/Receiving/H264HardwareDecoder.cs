@@ -583,7 +583,12 @@ public sealed class H264HardwareDecoder : IDisposable
             Format = Vortice.DXGI.Format.NV12,
             SampleDescription = new Vortice.DXGI.SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.ShaderResource,
+            // RenderTarget is load-bearing, not decorative: per Microsoft's CreateVideoProcessorInputView
+            // docs, a video-processor input texture's bind flags must include DECODER, VIDEO_ENCODER,
+            // RENDER_TARGET, or UNORDERED_ACCESS_VIEW, or be 0 — ShaderResource alone is rejected with
+            // E_INVALIDARG (real machine 2026-12-31: software-decoded cast frames, bind=0x8, fmtSupport=3,
+            // CreateInputView threw every frame; hardware-decoded pool textures carry DECODER and work).
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
             CPUAccessFlags = CpuAccessFlags.None,
         };
         var initial = new SubresourceData(data, (uint)pitch, (uint)(pitch * height));
@@ -593,7 +598,8 @@ public sealed class H264HardwareDecoder : IDisposable
         }
         catch (Exception)
         {
-            // Some drivers refuse a shader-resource NV12 texture; the video processor does not need it.
+            // Some drivers refuse a render-target NV12 texture; BindFlags=0 is the other combination
+            // CreateVideoProcessorInputView accepts, so the fallback still presents.
             desc.BindFlags = BindFlags.None;
             return _gpu.Device.CreateTexture2D(desc, new[] { initial });
         }

@@ -369,13 +369,16 @@ public sealed class VideoDecodeSource : IDisposable
             {
                 Width = (uint)width, Height = (uint)height, MipLevels = 1, ArraySize = 1,
                 Format = Vortice.DXGI.Format.NV12, SampleDescription = new Vortice.DXGI.SampleDescription(1, 0),
-                Usage = ResourceUsage.Default, BindFlags = BindFlags.ShaderResource, CPUAccessFlags = CpuAccessFlags.None,
+                // RenderTarget included for the same reason as the cast software path: a video-processor
+                // input texture's bind flags must include DECODER/VIDEO_ENCODER/RENDER_TARGET/UAV or be 0;
+                // ShaderResource alone makes CreateVideoProcessorInputView throw E_INVALIDARG.
+                Usage = ResourceUsage.Default, BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource, CPUAccessFlags = CpuAccessFlags.None,
             };
             var initial = new SubresourceData(data, (uint)stride, (uint)(stride * height));
             try { return _gpu.Device.CreateTexture2D(desc, new[] { initial }); }
             catch (Exception)
             {
-                desc.BindFlags = BindFlags.None; // some drivers refuse shader-resource NV12; the video processor does not need it
+                desc.BindFlags = BindFlags.None; // some drivers refuse render-target NV12; 0 is the other accepted combination
                 return _gpu.Device.CreateTexture2D(desc, new[] { initial });
             }
         }
