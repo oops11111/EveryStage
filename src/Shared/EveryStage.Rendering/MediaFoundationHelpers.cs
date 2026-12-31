@@ -57,6 +57,126 @@ public static class MediaFoundationHelpers
         }
     }
 
+    /// <summary>One MFTEnumEx combination to try, in order, in
+    /// <see cref="ActivateTransformWithFallbacks{T}"/>. <paramref name="Label"/> is what the
+    /// failure diagnostic calls this combination.</summary>
+    public sealed record TransformEnumAttempt(EnumFlag Flags, RegisterTypeInfo? InputType, RegisterTypeInfo? OutputType, string Label);
+
+    // MFT_FRIENDLY_NAME_ATTRIBUTE: the transform's display name, used to identify candidates in
+    // diagnostics and to avoid retrying the same MFT when several enum combinations list it.
+    private static readonly Guid MftFriendlyName = new("314ffbae-5b41-4c95-9c19-4e7d586fef03");
+
+    /// <summary>
+    /// Hardware-MFT activation with enumeration fallbacks and per-candidate attempts
+    /// (2026-12-31: a Terminal with a GPU enumerated ZERO hardware H.264 decoders under
+    /// Hardware|Sortandfilter + input-type filter, and the log held only the bare
+    /// "No matching Media Foundation transform was found." — no counts, no other combinations
+    /// tried, and even a non-zero enumeration used to give up after the first candidate).
+    ///
+    /// Each attempt's MFTEnumEx count is recorded. Candidates from an attempt are ordered with
+    /// the preferred adapter's transform first (same reasoning as
+    /// <see cref="ActivateFirstTransform(Guid, EnumFlag, RegisterTypeInfo, RegisterTypeInfo, long?)"/>),
+    /// then tried one by one: activation or <paramref name="configure"/> failing on one
+    /// candidate moves to the next instead of abandoning the hardware path. A candidate whose
+    /// friendly name already failed under an earlier combination is not retried.
+    /// <paramref name="configure"/> owns the transform on success; on failure it must clean up
+    /// anything else it allocated and rethrow — this method disposes the transform itself.
+    /// When everything fails, the thrown message keeps the historical prefix and appends every
+    /// attempt's count and every candidate failure, so HardwareUnavailableReason in the cast
+    /// logs says what was actually tried.
+    /// </summary>
+    public static T ActivateTransformWithFallbacks<T>(
+        Guid category,
+        IReadOnlyList<TransformEnumAttempt> attempts,
+        long? preferredAdapterLuid,
+        Func<IMFTransform, T> configure)
+    {
+        var diagnostics = new List<string>();
+        var failedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var attempt in attempts)
+        {
+            MediaFactory.MFTEnumEx(category, (uint)attempt.Flags, attempt.InputType, attempt.OutputType,
+                out var arrayPointer, out var count);
+            diagnostics.Add($"{attempt.Label} count={count}");
+            if (count == 0 || arrayPointer == IntPtr.Zero) continue;
+
+            var activations = new List<IMFActivate>((int)count);
+            try
+            {
+                for (var index = 0; index < count; index++)
+                {
+                    var activationPointer = Marshal.ReadIntPtr(arrayPointer, checked((int)index * IntPtr.Size));
+                    activations.Add(new IMFActivate(activationPointer));
+                }
+
+                // Preferred adapter first, enumeration order otherwise (stable).
+                var ordered = activations
+                    .Select((activation, index) => (activation, index, isPreferred: IsPreferredAdapter(activation, preferredAdapterLuid)))
+                    .OrderByDescending(candidate => candidate.isPreferred)
+                    .ThenBy(candidate => candidate.index);
+
+                foreach (var (activation, _, _) in ordered)
+                {
+                    string name = FriendlyName(activation);
+                    // Unnamed candidates cannot be told apart, so they are never deduped.
+                    if (name != "(unnamed)" && failedNames.Contains(name)) continue;
+
+                    IMFTransform transform;
+                    try
+                    {
+                        transform = activation.ActivateObject<IMFTransform>();
+                    }
+                    catch (Exception ex)
+                    {
+                        failedNames.Add(name);
+                        diagnostics.Add($"candidate '{name}' activate failed: {FormatFailure(ex)}");
+                        continue;
+                    }
+
+                    try
+                    {
+                        return configure(transform);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedNames.Add(name);
+                        diagnostics.Add($"candidate '{name}' configure failed: {FormatFailure(ex)}");
+                        try { transform.Dispose(); } catch (Exception) { }
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var activation in activations) activation.Dispose();
+                Marshal.FreeCoTaskMem(arrayPointer);
+            }
+        }
+
+        throw new InvalidOperationException(
+            "No matching Media Foundation transform was found. Attempts: " + string.Join("; ", diagnostics));
+    }
+
+    private static bool IsPreferredAdapter(IMFActivate activation, long? preferredAdapterLuid)
+    {
+        if (preferredAdapterLuid is not { } wanted) return false;
+        try { return unchecked((long)activation.GetUInt64(MftEnumAdapterLuid)) == wanted; }
+        catch (Exception) { return false; } // no adapter recorded (software MFT, older driver)
+    }
+
+    private static string FriendlyName(IMFActivate activation)
+    {
+        try
+        {
+            string name = activation.GetString(MftFriendlyName);
+            return string.IsNullOrWhiteSpace(name) ? "(unnamed)" : name;
+        }
+        catch (Exception) { return "(unnamed)"; }
+    }
+
+    private static string FormatFailure(Exception ex) =>
+        $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message}";
+
     private const int MF_E_TRANSFORM_NEED_MORE_INPUT = unchecked((int)0xC00D6D72);
     private const int MF_E_TRANSFORM_STREAM_CHANGE = unchecked((int)0xC00D6D61);
     private const int E_NOTIMPL = unchecked((int)0x80004001);

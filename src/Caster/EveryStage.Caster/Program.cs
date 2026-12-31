@@ -29,8 +29,10 @@ internal static class Program
         // (default .NET behavior: crash the whole process) or a fire-and-forget Task's exception
         // vanishing unobserved. Scoped down from Terminal's version deliberately: this app is
         // actively operated by a person watching the screen (unlike the Terminal, which PLANNING.md
-        // frames as unattended), and has no existing persistent-log infrastructure at all — inventing
-        // one just for this would be a bigger addition than the risk justifies. A MessageBox the
+        // frames as unattended). It does have a persistent cast-session log now
+        // (Logging/CastSessionLogger, added 2026-12-31 after a cast stopped sending with no
+        // record of why), but that log is scoped to cast sessions, not a general crash log —
+        // inventing one just for this would be a bigger addition than the risk justifies. A MessageBox the
         // operator sees immediately, letting the app keep running afterward rather than crashing an
         // active cast over one bad click, gets nearly all the same value here.
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -42,12 +44,13 @@ internal static class Program
         // faulted, never-awaited Task — not necessarily the UI thread, so showing UI from it would
         // risk the exact cross-thread-control-access problem this whole file is careful to avoid
         // elsewhere (see MainForm's own BeginInvoke-marshaling comments). Honestly, SetObserved()
-        // alone doesn't record anything either — this app has no log to write it to (see above) — its
-        // only real effect is suppressing the "second chance" exception .NET raises for an unobserved
-        // fault; the actual value here is future-proofing (if a new fire-and-forget Task with an
-        // unguarded exception gets introduced later, at least it can't compound into anything worse
-        // than what it already is) rather than fixing a currently-known gap the way the Terminal-side
-        // CrashLogger does.
+        // alone doesn't record anything either — the cast-session log (see above) is scoped to
+        // LiveCastSession's own paths and this handler has no session to attribute a fault to —
+        // its only real effect is suppressing the "second chance" exception .NET raises for an
+        // unobserved fault; the actual value here is future-proofing (if a new fire-and-forget
+        // Task with an unguarded exception gets introduced later, at least it can't compound
+        // into anything worse than what it already is) rather than fixing a currently-known gap
+        // the way the Terminal-side CrashLogger does.
         TaskScheduler.UnobservedTaskException += (_, e) => e.SetObserved();
 
         DeviceIdentity identity;

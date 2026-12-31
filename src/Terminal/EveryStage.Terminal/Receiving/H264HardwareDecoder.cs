@@ -13,8 +13,8 @@ namespace EveryStage.Terminal.Receiving;
 /// ASYNCHRONOUS, not synchronous. An earlier version of this class was written on the premise that
 /// decoder MFTs are synchronous transforms, so ProcessInput/ProcessOutput could be called inline
 /// with no event loop and no MF_TRANSFORM_ASYNC_UNLOCK. That premise holds for the built-in
-/// SOFTWARE H.264 decoder, but this class does not use it: ActivateFirstHardwareDecoder enumerates
-/// with MFT_ENUM_FLAG_HARDWARE, and every hardware MFT is an asynchronous MFT that starts out
+/// SOFTWARE H.264 decoder, but this class does not use it: OpenHardware enumerates
+/// with MFT_ENUM_FLAG_HARDWARE (plus fallbacks), and every hardware MFT is an asynchronous MFT that starts out
 /// locked, failing every call with MF_E_TRANSFORM_ASYNC_LOCKED until MF_TRANSFORM_ASYNC_UNLOCK is
 /// set. The control flow now matches Caster's H264HardwareEncoder: unlock, then pump
 /// METransformNeedInput / METransformHaveOutput off an IMFMediaEventGenerator on a dedicated
@@ -192,15 +192,56 @@ public sealed class H264HardwareDecoder : IDisposable
         if (_isAsynchronous) _eventLoopTask = Task.Run(() => RunEventLoop(_cts.Token));
     }
 
-    private static string Describe(Exception ex) => ex.Message.StartsWith("No matching Media Foundation transform", StringComparison.Ordinal)
-        ? "没有找到" : ex.Message;
+    // The bare enumeration failure reads as 没有找到; when the message carries the attempt
+    // diagnostics (counts, candidate failures) keep them — they are the point of the log.
+    private static string Describe(Exception ex) =>
+        ex.Message == "No matching Media Foundation transform was found." ? "没有找到" : ex.Message;
 
     private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr) OpenHardware(D3D11Device gpu, int width, int height)
     {
-        var decoder = ActivateFirstHardwareDecoder(gpu.AdapterLuid);
+        MediaFactory.MFStartup().CheckError();
+        try
+        {
+            var inputType = new RegisterTypeInfo { GuidMajorType = MFMediaType_Video, GuidSubtype = MFVideoFormat_H264 };
+            // Enumeration fallbacks (2026-12-31: a Terminal with a GPU enumerated zero hardware
+            // decoders under the first combination alone). Each combination's count and each
+            // candidate's failure land in the thrown message, which becomes
+            // HardwareUnavailableReason in the cast_decoder log; candidates are tried one by
+            // one (preferred adapter first), not just the first enumerated.
+            var attempts = new[]
+            {
+                new MediaFoundationHelpers.TransformEnumAttempt(
+                    EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter, inputType, null,
+                    "Hardware|Sortandfilter+input"),
+                new MediaFoundationHelpers.TransformEnumAttempt(
+                    EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagAsyncmft | EnumFlag.EnumFlagSortandfilter, inputType, null,
+                    "Hardware|Asyncmft|Sortandfilter+input"),
+                new MediaFoundationHelpers.TransformEnumAttempt(
+                    EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter, null, null,
+                    "Hardware|Sortandfilter+no-input-filter"),
+                new MediaFoundationHelpers.TransformEnumAttempt(
+                    EnumFlag.EnumFlagAsyncmft | EnumFlag.EnumFlagSortandfilter, inputType, null,
+                    "Asyncmft|Sortandfilter+input"),
+            };
+            return MediaFoundationHelpers.ActivateTransformWithFallbacks(
+                MFT_CATEGORY_VIDEO_DECODER, attempts, gpu.AdapterLuid,
+                decoder => ConfigureHardwareDecoder(decoder, gpu, width, height));
+        }
+        catch
+        {
+            // Keep MFStartup paired on total failure; per-candidate cleanup already happened
+            // inside ConfigureHardwareDecoder and the helper.
+            MediaFactory.MFShutdown();
+            throw;
+        }
+    }
 
-        // ActivateFirstHardwareDecoder() above already called MediaFactory.MFStartup(), so everything
-        // below is wrapped to keep that paired with an MFShutdown() if setup fails.
+    /// <summary>Full setup for one hardware decoder candidate. On failure cleans up everything
+    /// except the transform itself (the enumeration helper disposes that) and rethrows, so the
+    /// next candidate can be tried.</summary>
+    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr) ConfigureHardwareDecoder(
+        IMFTransform decoder, D3D11Device gpu, int width, int height)
+    {
         IntPtr deviceHandle = IntPtr.Zero;
         IMFMediaEventGenerator? events = null;
         try
@@ -246,8 +287,6 @@ public sealed class H264HardwareDecoder : IDisposable
                 try { gpu.DeviceManager.CloseDeviceHandle(deviceHandle); } catch (Exception) { }
             }
             events?.Dispose();
-            decoder.Dispose();
-            MediaFactory.MFShutdown();
             throw;
         }
     }
@@ -639,26 +678,6 @@ public sealed class H264HardwareDecoder : IDisposable
         if (!valid) throw new DeviceLostException();
     }
 
-    private static IMFTransform ActivateFirstHardwareDecoder(long adapterLuid)
-    {
-        MediaFactory.MFStartup().CheckError();
-        try
-        {
-            var inputType = new RegisterTypeInfo { GuidMajorType = MFMediaType_Video, GuidSubtype = MFVideoFormat_H264 };
-            return MediaFoundationHelpers.ActivateFirstTransform(
-                MFT_CATEGORY_VIDEO_DECODER,
-                EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter,
-                inputType,
-                null,
-                adapterLuid);
-        }
-        catch
-        {
-            MediaFactory.MFShutdown();
-            throw;
-        }
-    }
-
     private static void UnlockAsyncProcessing(IMFTransform decoder)
     {
         using var attributes = decoder.Attributes;
@@ -809,7 +828,7 @@ public sealed class H264HardwareDecoder : IDisposable
         _decoder.Dispose();
 
         // MFStartup/MFShutdown are reference-counted process-wide; this pairs the startup that
-        // ActivateFirstHardwareDecoder performed.
+        // OpenHardware/OpenSoftware performed.
         MediaFactory.MFShutdown();
     }
 }

@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using EveryStage.Caster.Capture;
 using EveryStage.Caster.Discovery;
 using EveryStage.Caster.Encode;
+using EveryStage.Caster.Logging;
 using EveryStage.Discovery;
 using EveryStage.Rendering;
 using EveryStage.Transport;
@@ -84,6 +85,17 @@ public sealed class LiveCastSession : IDisposable
     private readonly DiscoveredTerminal _terminal;
     private readonly int _outputIndex;
     private readonly Stopwatch _clock = new();
+
+    // Session log (logs\cast-session\caster-yyyyMMdd.log): every start/stop path and every
+    // failure that can end or stall a cast records its reason here. Added after a real-machine
+    // cast stopped sending seconds in (Terminal: caster_silent_10s) with nothing on this side
+    // to say why. Write failures are swallowed inside the logger.
+    private readonly CastSessionLogger _log = new();
+    private bool _castStartLogged;
+    private bool _castStopLogged;
+    private bool _terminalSilentLogged;
+    private int _sendFailureLogCount;
+    private DateTime _lastStatsLoggedAt = DateTime.MinValue;
 
     // Unbounded, single-reader: H264HardwareEncoder's own event-loop thread (via
     // OnAccessUnitEncoded) is the only writer, and a dedicated RunSendLoop task is the only reader.
@@ -398,6 +410,22 @@ public sealed class LiveCastSession : IDisposable
     {
         if (status.DeviceId != _terminal.DeviceId) return; // a report from some other terminal — not ours to track.
 
+        // Log only changes, not the ~1 s report stream: first report ever (proves the Terminal
+        // accepted the cast), recovery after a logged silence, and VideoError/AudioError
+        // appearing, changing, or clearing.
+        bool firstStatus = LastStatusReceivedAt == null;
+        if (firstStatus)
+            _log.Write("terminal_status", new { change = "first_report", status.FramesDecoded, status.OnProgram, status.VideoError });
+        else if (_terminalSilentLogged)
+        {
+            _terminalSilentLogged = false;
+            _log.Write("terminal_status", new { change = "recovered", status.FramesDecoded, status.OnProgram, status.VideoError });
+        }
+        if (status.VideoError != TerminalVideoError && !(firstStatus && status.VideoError == null))
+            _log.Write("terminal_status", new { change = "video_error", status.VideoError, status.FramesDecoded });
+        if (status.AudioError != TerminalAudioError && !(firstStatus && status.AudioError == null))
+            _log.Write("terminal_status", new { change = "audio_error", status.AudioError });
+
         TerminalFramesDecoded = status.FramesDecoded;
         TerminalOnProgram = status.OnProgram;
         TerminalVideoBytesReceived = status.VideoBytesReceived;
@@ -491,7 +519,14 @@ public sealed class LiveCastSession : IDisposable
         catch (Exception ex)
         {
             LastError = ex.Message;
-            StopInternal();
+            _log.Write("cast_start_failed", new
+            {
+                stage = "construct",
+                terminalId = _terminal.DeviceId.ToString(),
+                terminalName = _terminal.DeviceName,
+                error = CastSessionLogger.FormatError(ex),
+            });
+            StopInternal("start_failed_construct");
             StatsUpdated?.Invoke();
             return;
         }
@@ -523,6 +558,7 @@ public sealed class LiveCastSession : IDisposable
             // Best-effort, per this class's doc comment — video-only casting is a normal outcome,
             // not a failure of Start() itself.
             AudioError = ex.Message;
+            _log.Write("cast_audio_unavailable", new { error = CastSessionLogger.FormatError(ex) });
             _audioCapture?.Dispose();
             _audioCapture = null;
             _audioEncoder?.Dispose();
@@ -547,11 +583,41 @@ public sealed class LiveCastSession : IDisposable
             // output — audit B-2), and tell the Terminal to stop in case it did start but its
             // acknowledgement was lost (it would otherwise hold the output for its 10 s liveness timeout).
             if (ex is not OperationCanceledException) LastError = ex.Message;
-            StopInternal();
+            _log.Write("cast_start_failed", new
+            {
+                stage = "send_cast_start",
+                terminalId = _terminal.DeviceId.ToString(),
+                terminalName = _terminal.DeviceName,
+                width = Width,
+                height = Height,
+                error = CastSessionLogger.FormatError(ex),
+            });
+            StopInternal("start_failed_send_cast_start");
             _ = _discoveryClient.SendCastStopAsync(_terminal, _identity);
             StatsUpdated?.Invoke();
             throw;
         }
+
+        _castStartLogged = true;
+        _log.Write("cast_encoder", new
+        {
+            encoder = _encoder!.UsesSoftwareEncoder ? "software" : "hardware",
+            hardwareUnavailableReason = _encoder.HardwareUnavailableReason,
+            tuningSummary = _encoder.TuningSummary,
+        });
+        _log.Write("cast_start", new
+        {
+            terminalId = _terminal.DeviceId.ToString(),
+            terminalName = _terminal.DeviceName,
+            terminalAddress = _terminal.Address.ToString(),
+            width = Width,
+            height = Height,
+            outputIndex = _outputIndex,
+            bitrateBps = SelectedBitrateBps,
+            includeAudio = IncludeAudio,
+            hasAudio = HasAudio,
+            audioError = AudioError,
+        });
 
         _clock.Restart();
         _loopTask = Task.Run(() => RunLoop(_gpu, _capture, _converter, _encoder, _cts.Token));
@@ -598,6 +664,13 @@ public sealed class LiveCastSession : IDisposable
         _encoder = replacement;
         try { silent.Dispose(); } catch (Exception) { }
         EncoderFallbackNote = "显卡编码器没有输出画面，已自动改用软件编码";
+        _log.Write("cast_encoder_fallback", new
+        {
+            reason = "hardware_encoder_silent",
+            encoder = "software",
+            framesCaptured = FramesCaptured,
+            accessUnitsSent = AccessUnitsSent,
+        });
         StatsUpdated?.Invoke();
         return replacement;
     }
@@ -606,6 +679,11 @@ public sealed class LiveCastSession : IDisposable
     {
         int submittedToEncoder = 0;
         long firstSubmitTicks = 0;
+        // Why this loop ended, for the session log: "cancelled" is the ordinary stop; anything
+        // else means capture/encode died on its own and the Terminal will see the stream go
+        // silent (its caster_silent_10s) unless the operator stops the cast first.
+        string exitReason = "cancelled";
+        string? exitError = null;
         try
         {
             while (!token.IsCancellationRequested)
@@ -621,13 +699,20 @@ public sealed class LiveCastSession : IDisposable
                     catch (Exception ex)
                     {
                         LastError = "显卡编码器没有输出画面，改用软件编码也失败了：" + ex.Message;
+                        exitReason = "encoder_silent_fallback_failed";
+                        exitError = CastSessionLogger.FormatError(ex);
                         break;
                     }
                 }
                 // The encoder's own loop died (its failure is already in LastError via
                 // OnEncodingFailed): stop capturing into it — the finally below then cancels the
                 // other loops, the same as a capture failure (audit A-21).
-                if (encoder.EncodeLoopFailed) break;
+                if (encoder.EncodeLoopFailed)
+                {
+                    exitReason = "encoder_loop_failed";
+                    exitError = LastError;
+                    break;
+                }
                 CapturedFrame? frame;
                 try
                 {
@@ -636,6 +721,8 @@ public sealed class LiveCastSession : IDisposable
                 catch (ScreenCaptureLostException ex)
                 {
                     LastError = ex.Message;
+                    exitReason = "capture_lost";
+                    exitError = CastSessionLogger.FormatError(ex);
                     break;
                 }
 
@@ -681,9 +768,23 @@ public sealed class LiveCastSession : IDisposable
         catch (Exception ex)
         {
             LastError = ex.Message;
+            exitReason = "exception";
+            exitError = CastSessionLogger.FormatError(ex);
         }
         finally
         {
+            _log.Write("cast_loop_ended", new
+            {
+                reason = exitReason,
+                error = exitError,
+                elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+                framesCaptured = FramesCaptured,
+                accessUnitsSent = AccessUnitsSent,
+                bytesSent = BytesSent,
+                accessUnitsDroppedForBackpressure = AccessUnitsDroppedForBackpressure,
+                encoderFramesDroppedForBackpressure = EncoderFramesDroppedForBackpressure,
+                terminalFramesDecoded = TerminalFramesDecoded,
+            });
             // Whenever this loop stops running for any reason OTHER than an external Stop() call —
             // a ScreenCaptureLostException, or any other unexpected exception from the convert/encode
             // step above — RunSendLoop/RunAudioSendLoop/RunPingLoop previously kept running anyway,
@@ -785,6 +886,7 @@ public sealed class LiveCastSession : IDisposable
 
     private async Task RunSendLoop(RtpSession rtpSession, CancellationToken token)
     {
+        string exitReason = "queue_completed";
         try
         {
             await foreach (var (nal, timestamp, isLastNalOfAccessUnit) in _sendQueue.Reader.ReadAllAsync(token))
@@ -796,6 +898,16 @@ public sealed class LiveCastSession : IDisposable
                 catch (Exception ex)
                 {
                     LastError = ex.Message;
+                    // A send failure sets LastError, which the UI treats as fatal and stops the
+                    // cast — log the first few verbatim so that stop has a named cause.
+                    if (Interlocked.Increment(ref _sendFailureLogCount) <= 5)
+                        _log.Write("cast_error", new
+                        {
+                            kind = "send_failed",
+                            error = CastSessionLogger.FormatError(ex),
+                            accessUnitsSent = AccessUnitsSent,
+                            elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+                        });
                     StatsUpdated?.Invoke();
                 }
                 finally
@@ -812,12 +924,33 @@ public sealed class LiveCastSession : IDisposable
         {
             // Normal shutdown path — Stop()/Dispose() cancels the token that ReadAllAsync is
             // observing.
+            exitReason = "cancelled";
+        }
+        finally
+        {
+            _log.Write("cast_send_loop_ended", new
+            {
+                stream = "video",
+                reason = exitReason,
+                accessUnitsSent = AccessUnitsSent,
+                bytesSent = BytesSent,
+                sendFailuresLogged = Volatile.Read(ref _sendFailureLogCount),
+                elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+            });
         }
     }
 
     private void OnEncodingFailed(Exception ex)
     {
         LastError = ex.Message;
+        _log.Write("cast_error", new
+        {
+            kind = "encoding_failed",
+            error = CastSessionLogger.FormatError(ex),
+            framesCaptured = FramesCaptured,
+            accessUnitsSent = AccessUnitsSent,
+            elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+        });
         StatsUpdated?.Invoke();
     }
 
@@ -890,11 +1023,18 @@ public sealed class LiveCastSession : IDisposable
         // "flag it, don't invent an untested recovery policy" pattern, e.g. H264HardwareEncoder's
         // own backpressure gap).
         AudioError = ex.Message;
+        _log.Write("cast_error", new
+        {
+            kind = "audio_failed",
+            error = CastSessionLogger.FormatError(ex),
+            elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+        });
         StatsUpdated?.Invoke();
     }
 
     private async Task RunAudioSendLoop(RtpSession audioRtpSession, CancellationToken token)
     {
+        string exitReason = "queue_completed";
         try
         {
             await foreach (var (payload, timestamp) in _audioSendQueue.Reader.ReadAllAsync(token))
@@ -906,6 +1046,12 @@ public sealed class LiveCastSession : IDisposable
                 catch (Exception ex)
                 {
                     AudioError = ex.Message;
+                    _log.Write("cast_error", new
+                    {
+                        kind = "audio_send_failed",
+                        error = CastSessionLogger.FormatError(ex),
+                        elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+                    });
                     StatsUpdated?.Invoke();
                 }
                 finally
@@ -920,6 +1066,17 @@ public sealed class LiveCastSession : IDisposable
         {
             // Normal shutdown path — Stop()/Dispose() cancels the token that ReadAllAsync is
             // observing.
+            exitReason = "cancelled";
+        }
+        finally
+        {
+            _log.Write("cast_send_loop_ended", new
+            {
+                stream = "audio",
+                reason = exitReason,
+                audioBytesSent = AudioBytesSent,
+                elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+            });
         }
     }
 
@@ -931,6 +1088,45 @@ public sealed class LiveCastSession : IDisposable
     {
         while (!token.IsCancellationRequested)
         {
+            // Session-log heartbeat on this loop's existing ~2 s cadence: the terminal-silence
+            // warning transition (recovery is logged in OnCastStatusReceived) and a stats line
+            // every 15 s, so a stall shows up as counters freezing between lines rather than
+            // only as a final total at stop.
+            if (!_terminalSilentLogged && IsTerminalSilent(_clock.Elapsed))
+            {
+                _terminalSilentLogged = true;
+                _log.Write("terminal_status", new
+                {
+                    change = "silent",
+                    silenceLimitSeconds = SilenceLimit.TotalSeconds,
+                    hasReceivedStatus = HasReceivedStatus,
+                    elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+                    accessUnitsSent = AccessUnitsSent,
+                    terminalFramesDecoded = TerminalFramesDecoded,
+                });
+            }
+            if (DateTime.UtcNow - _lastStatsLoggedAt >= TimeSpan.FromSeconds(15))
+            {
+                _lastStatsLoggedAt = DateTime.UtcNow;
+                _log.Write("cast_stats", new
+                {
+                    elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+                    framesCaptured = FramesCaptured,
+                    accessUnitsSent = AccessUnitsSent,
+                    bytesSent = BytesSent,
+                    accessUnitsDroppedForBackpressure = AccessUnitsDroppedForBackpressure,
+                    encoderFramesDroppedForBackpressure = EncoderFramesDroppedForBackpressure,
+                    queuedAccessUnits = Volatile.Read(ref _queuedAccessUnitCount),
+                    audioBytesSent = AudioBytesSent,
+                    terminalAlive = IsTerminalAlive,
+                    terminalFramesDecoded = TerminalFramesDecoded,
+                    terminalOnProgram = TerminalOnProgram,
+                    terminalVideoError = TerminalVideoError,
+                    lastError = LastError,
+                    audioError = AudioError,
+                });
+            }
+
             try
             {
                 var rtt = await _discoveryClient.PingAsync(_terminal, TimeSpan.FromSeconds(3));
@@ -958,17 +1154,47 @@ public sealed class LiveCastSession : IDisposable
         }
     }
 
-    public void Stop()
+    /// <param name="reason">Why the cast is stopping, recorded in the session log
+    /// (user_stop / ui_last_error / bar_not_excluded / dispose / ...).</param>
+    public void Stop(string reason = "stop_requested")
     {
         bool wasRunning = IsRunning;
-        StopInternal();
+        StopInternal(reason);
         // Only worth telling the Terminal if a stream had actually started — an aborted Start()
         // (e.g. no hardware encoder found) never sent cast_start in the first place.
         if (wasRunning) _ = _discoveryClient.SendCastStopAsync(_terminal, _identity);
     }
 
-    private void StopInternal()
+    private void StopInternal(string reason)
     {
+        // Final session line, once, and only for a cast that actually started (start failures
+        // already logged cast_start_failed with their stage). Logged before teardown so the
+        // counters and LastError are still the session's own.
+        if (_castStartLogged && !_castStopLogged)
+        {
+            _castStopLogged = true;
+            _log.Write("cast_stop", new
+            {
+                reason,
+                terminalId = _terminal.DeviceId.ToString(),
+                terminalName = _terminal.DeviceName,
+                elapsedSeconds = Math.Round(_clock.Elapsed.TotalSeconds, 1),
+                framesCaptured = FramesCaptured,
+                accessUnitsSent = AccessUnitsSent,
+                bytesSent = BytesSent,
+                accessUnitsDroppedForBackpressure = AccessUnitsDroppedForBackpressure,
+                encoderFramesDroppedForBackpressure = EncoderFramesDroppedForBackpressure,
+                audioBytesSent = AudioBytesSent,
+                audioChunksDroppedForBackpressure = AudioChunksDroppedForBackpressure,
+                hasReceivedStatus = HasReceivedStatus,
+                terminalFramesDecoded = TerminalFramesDecoded,
+                terminalOnProgram = TerminalOnProgram,
+                terminalVideoError = TerminalVideoError,
+                lastError = LastError,
+                audioError = AudioError,
+            });
+        }
+
         _discoveryClient.CastStatusReceived -= OnCastStatusReceived;
         _discoveryClient.CastNackReceived -= OnCastNackReceived;
 
@@ -1030,5 +1256,5 @@ public sealed class LiveCastSession : IDisposable
     /// <summary>Also tells the Terminal the cast is over when it was running: closing the Caster window
     /// (which only disposes) used to leave the Terminal holding the output until its 10 s liveness
     /// timeout (audit B-3).</summary>
-    public void Dispose() => Stop();
+    public void Dispose() => Stop("dispose");
 }

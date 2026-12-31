@@ -535,8 +535,10 @@ public sealed class H264HardwareEncoder : IDisposable
     /// <summary>Why the hardware encoder was not used, when <see cref="UsesSoftwareEncoder"/>.</summary>
     public string? HardwareUnavailableReason { get; }
 
-    private static string Describe(Exception ex) => ex.Message.StartsWith("No matching Media Foundation transform", StringComparison.Ordinal)
-        ? "没有找到" : ex.Message;
+    // The bare enumeration failure reads as 没有找到; when the message carries the attempt
+    // diagnostics (counts, candidate failures) keep them — they are the point of the log.
+    private static string Describe(Exception ex) =>
+        ex.Message == "No matching Media Foundation transform was found." ? "没有找到" : ex.Message;
 
     /// <summary>Activates and fully configures one encoder MFT. The hardware path is async and D3D11-aware
     /// (fed GPU textures through the DXGI device manager); the software path is Windows' synchronous
@@ -545,7 +547,56 @@ public sealed class H264HardwareEncoder : IDisposable
     private static (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning) Open(
         bool hardware, D3D11Device gpu, int width, int height, int frameRateNumerator, int bitrateBps)
     {
-        var encoder = ActivateFirstEncoder(hardware, gpu.AdapterLuid);
+        MediaFactory.MFStartup().CheckError();
+        try
+        {
+            var outputType = new RegisterTypeInfo { GuidMajorType = MFMediaType_Video, GuidSubtype = MFVideoFormat_H264 };
+            // Hardware enumeration fallbacks, mirroring the decoder side (2026-12-31: a GPU
+            // machine enumerated zero hardware MFTs under Hardware|Sortandfilter alone, with no
+            // counts recorded). Counts and per-candidate failures land in the thrown message,
+            // which becomes HardwareUnavailableReason in the cast_encoder log. The software
+            // path keeps its single combination but gains the same candidate retry/diagnostics.
+            var attempts = hardware
+                ? new[]
+                {
+                    new MediaFoundationHelpers.TransformEnumAttempt(
+                        EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter, null, outputType,
+                        "Hardware|Sortandfilter+output"),
+                    new MediaFoundationHelpers.TransformEnumAttempt(
+                        EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagAsyncmft | EnumFlag.EnumFlagSortandfilter, null, outputType,
+                        "Hardware|Asyncmft|Sortandfilter+output"),
+                    new MediaFoundationHelpers.TransformEnumAttempt(
+                        EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter, null, null,
+                        "Hardware|Sortandfilter+no-output-filter"),
+                    new MediaFoundationHelpers.TransformEnumAttempt(
+                        EnumFlag.EnumFlagAsyncmft | EnumFlag.EnumFlagSortandfilter, null, outputType,
+                        "Asyncmft|Sortandfilter+output"),
+                }
+                : new[]
+                {
+                    new MediaFoundationHelpers.TransformEnumAttempt(
+                        EnumFlag.EnumFlagSyncmft | EnumFlag.EnumFlagLocalmft | EnumFlag.EnumFlagSortandfilter, null, outputType,
+                        "Syncmft|Localmft|Sortandfilter+output"),
+                };
+            return MediaFoundationHelpers.ActivateTransformWithFallbacks(
+                MFT_CATEGORY_VIDEO_ENCODER, attempts, hardware ? gpu.AdapterLuid : null,
+                encoder => ConfigureEncoder(encoder, hardware, gpu, width, height, frameRateNumerator, bitrateBps));
+        }
+        catch
+        {
+            // Keep MFStartup paired on total failure; per-candidate cleanup already happened
+            // inside ConfigureEncoder and the helper.
+            MediaFactory.MFShutdown();
+            throw;
+        }
+    }
+
+    /// <summary>Full setup for one encoder candidate. On failure cleans up everything except
+    /// the transform itself (the enumeration helper disposes that) and rethrows, so the next
+    /// candidate can be tried.</summary>
+    private static (IMFTransform Encoder, IMFMediaEventGenerator? Events, bool OwnSamples, string Tuning) ConfigureEncoder(
+        IMFTransform encoder, bool hardware, D3D11Device gpu, int width, int height, int frameRateNumerator, int bitrateBps)
+    {
         IMFMediaEventGenerator? events = null;
         try
         {
@@ -579,34 +630,6 @@ public sealed class H264HardwareEncoder : IDisposable
         catch
         {
             events?.Dispose();
-            encoder.Dispose();
-            MediaFactory.MFShutdown();
-            throw;
-        }
-    }
-
-    private static IMFTransform ActivateFirstEncoder(bool hardware, long adapterLuid)
-    {
-        MediaFactory.MFStartup().CheckError();
-
-        // Wrapped so MFStartup() above is never left unbalanced by a failure here — no matching
-        // encoder at all is a real condition (see the constructor), and would otherwise leak one
-        // MFStartup() reference every time casting is attempted.
-        try
-        {
-            var outputType = new RegisterTypeInfo { GuidMajorType = MFMediaType_Video, GuidSubtype = MFVideoFormat_H264 };
-            return MediaFoundationHelpers.ActivateFirstTransform(
-                MFT_CATEGORY_VIDEO_ENCODER,
-                hardware
-                    ? EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter
-                    : EnumFlag.EnumFlagSyncmft | EnumFlag.EnumFlagLocalmft | EnumFlag.EnumFlagSortandfilter,
-                null,
-                outputType,
-                hardware ? adapterLuid : null);
-        }
-        catch
-        {
-            MediaFactory.MFShutdown();
             throw;
         }
     }

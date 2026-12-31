@@ -24,7 +24,7 @@ public sealed partial class MainForm
         var screen = Screen.FromControl(this);
         _castBar = new CastBar(terminal.DeviceName);
         // Deferred: the bar is closed from inside its own button's click otherwise.
-        _castBar.StopRequested += () => { if (!IsDisposed) BeginInvoke(new Action(() => StopCast())); };
+        _castBar.StopRequested += () => { if (!IsDisposed) BeginInvoke(new Action(() => StopCast(reason: "user_stop"))); };
         _castBar.PlaceOn(screen);
         _castBar.Show();
         if (!EnsureBarNotOnCapturedScreen(outputIndex)) return false;
@@ -65,15 +65,16 @@ public sealed partial class MainForm
         // Nowhere to move it to: the bar would sit inside the cast picture — stop instead, with the
         // reason on the (non-modal) problems page.
         StopCast(new Problem("投屏已停止", "这台电脑无法把投屏小条排除在投屏画面之外，而只有一个屏幕可放。",
-            new[] { "换一台较新的 Windows 电脑投屏，或接一块扩展屏，把小条放在不投送的屏幕上。" }, null));
+            new[] { "换一台较新的 Windows 电脑投屏，或接一块扩展屏，把小条放在不投送的屏幕上。" }, null),
+            reason: "bar_not_excluded");
         return false;
     }
 
     /// <summary>Ends the cast (from the bar's 停止, or because it broke) and brings the window back.</summary>
-    private void StopCast(Problem? problem = null)
+    private void StopCast(Problem? problem = null, string reason = "stop_requested")
     {
         _liveCastStatsTimer.Stop();
-        _liveCastSession?.Stop();
+        _liveCastSession?.Stop(reason);
         _liveCastSession?.Dispose();
         _liveCastSession = null;
         _pairedTerminal = null;
@@ -105,7 +106,8 @@ public sealed partial class MainForm
                 await StartCastAsync();
             };
             StopCast(new Problem("投屏中断了", "投屏过程中出了问题，已经停止。",
-                new[] { "检查这台电脑和终端机的网络连接后重试。", "仍不行的话，打开「诊断」检查这台电脑。" }, error));
+                new[] { "检查这台电脑和终端机的网络连接后重试。", "仍不行的话，打开「诊断」检查这台电脑。" }, error),
+                reason: "ui_last_error");
             return;
         }
 
