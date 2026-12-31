@@ -64,7 +64,14 @@ public static class MediaFoundationHelpers
 
     // MFT_FRIENDLY_NAME_ATTRIBUTE: the transform's display name, used to identify candidates in
     // diagnostics and to avoid retrying the same MFT when several enum combinations list it.
-    private static readonly Guid MftFriendlyName = new("314ffbae-5b41-4c95-9c19-4e7d586fef03");
+    // (2026-12-31: this GUID's tail was mistyped 6fef03 for 6face3, so every candidate on a
+    // real Terminal read back "(unnamed)" through both GetString and GetAllocatedString —
+    // the attribute was never absent, the key was wrong. Value verified against mftransform.h.)
+    private static readonly Guid MftFriendlyName = new("314ffbae-5b41-4c95-9c19-4e7d586face3");
+
+    // MFT_TRANSFORM_CLSID_ATTRIBUTE: the transform's CLSID, the fallback identity when a
+    // candidate carries no friendly name (mftransform.h).
+    private static readonly Guid MftTransformClsid = new("6821c42b-65a4-4e82-99bc-9a88205ecd0c");
 
     /// <summary>
     /// Hardware-MFT activation with enumeration fallbacks and per-candidate attempts
@@ -166,9 +173,11 @@ public static class MediaFoundationHelpers
 
     private static string FriendlyName(IMFActivate activation)
     {
-        // GetString first, GetAllocatedString as fallback (2026-12-31: every candidate on a
-        // real Terminal read back "(unnamed)" through GetString alone). When neither yields a
-        // name, the adapter LUID still tells candidates apart in the diagnostic.
+        // The friendly name lives on the activation object MFTEnumEx returns (not on the
+        // activated transform's own attribute store). GetString first, GetAllocatedString as
+        // fallback. When neither yields a name, the CLSID still identifies the candidate —
+        // and, unlike the "(unnamed" labels below, dedupes across enum combinations — and
+        // failing that the adapter LUID at least tells candidates apart in the diagnostic.
         try
         {
             string name = activation.GetString(MftFriendlyName);
@@ -179,6 +188,12 @@ public static class MediaFoundationHelpers
         {
             string? name = activation.GetAllocatedString(MftFriendlyName);
             if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch (Exception) { }
+        try
+        {
+            Guid clsid = activation.GetGUID(MftTransformClsid);
+            if (clsid != Guid.Empty) return $"clsid:{{{clsid}}}";
         }
         catch (Exception) { }
         try { return $"(unnamed adapter=0x{activation.GetUInt64(MftEnumAdapterLuid):X})"; }

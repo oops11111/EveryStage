@@ -66,6 +66,15 @@ public sealed class H264HardwareEncoder : IDisposable
     // NeedInput events ever arrived or ProcessInput was ever called). Counters only;
     // LiveCastSession reads EncoderDiagnosticsSummary into the cast_encoder_fallback log.
     private int _needInputEvents;
+    // Outstanding METransformNeedInput credits, event-loop thread only (diagnostic mirror is
+    // written by that same thread). An async MFT raises NeedInput once per input slot and
+    // does not raise it again until that slot is fed, so a credit arriving before the first
+    // captured frame must be remembered — waiting 200ms for a frame and then dropping the
+    // credit starved a real hardware encoder completely (2026-12-31: the encoder is built
+    // and BeginStreaming'd before SendCastStartAsync is even sent, capture starts after the
+    // terminal ack, so the first NeedInput always arrived with an empty queue and expired;
+    // needInput=1, ProcessInput never called, silent fallback to software every session).
+    private int _needInputCredits;
     private int _haveOutputEvents;
     private int _otherEvents;
     private int _processInputAccepted;
@@ -78,6 +87,7 @@ public sealed class H264HardwareEncoder : IDisposable
     /// event counts, ProcessInput outcomes and the first input texture's description.</summary>
     public string EncoderDiagnosticsSummary =>
         $"async={_isAsynchronous} needInput={Volatile.Read(ref _needInputEvents)} "
+        + $"needInputCredits={Volatile.Read(ref _needInputCredits)} "
         + $"haveOutput={Volatile.Read(ref _haveOutputEvents)} otherEvents={Volatile.Read(ref _otherEvents)} "
         + $"processInputAccepted={Volatile.Read(ref _processInputAccepted)} "
         + $"processInputRejected={Volatile.Read(ref _processInputRejected)} "
@@ -194,7 +204,7 @@ public sealed class H264HardwareEncoder : IDisposable
             _pendingFrames.Enqueue((texture, arraySlice, captureTime));
 
             // Only signal a net increase in queue depth — a drop-then-enqueue leaves depth (and
-            // therefore how many permits HandleNeedInput should be able to Wait for) unchanged.
+            // therefore how many permits TryFeedOneFrame should be able to Wait for) unchanged.
             if (!dropped) _frameAvailable.Release();
         }
     }
@@ -205,6 +215,14 @@ public sealed class H264HardwareEncoder : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
+                // Feed first whenever the MFT is owed a frame and one is queued: the credit
+                // may have arrived long before the frame did (see _needInputCredits).
+                if (Volatile.Read(ref _needInputCredits) > 0 && TryFeedOneFrame())
+                {
+                    Interlocked.Decrement(ref _needInputCredits);
+                    continue;
+                }
+
                 IMFMediaEvent mediaEvent;
                 try
                 {
@@ -228,7 +246,7 @@ public sealed class H264HardwareEncoder : IDisposable
                     if (eventType == MediaEventTypes.TransformNeedInput)
                     {
                         Interlocked.Increment(ref _needInputEvents);
-                        HandleNeedInput(token);
+                        Interlocked.Increment(ref _needInputCredits);
                     }
                     else if (eventType == MediaEventTypes.TransformHaveOutput)
                     {
@@ -257,56 +275,48 @@ public sealed class H264HardwareEncoder : IDisposable
         }
     }
 
-    // Bounded rather than unbounded wait: if capture ever stops calling SubmitFrame altogether
-    // (session stopping, capture already failed) this must not block the event-loop thread forever
-    // — it just returns and waits for the MFT to raise another METransformNeedInput later, or for
-    // Dispose's cancellation to be observed on the loop's next iteration. 200ms is comfortably
-    // longer than one frame interval at any realistic capture rate (33ms at 30fps) without being so
-    // long it meaningfully delays shutdown.
+    // Bounded wait for the synchronous loop's frame queue: if capture ever stops calling
+    // SubmitFrame altogether (session stopping, capture already failed) that loop must not
+    // park forever — it re-checks the cancellation token every lap. 200ms is comfortably
+    // longer than one frame interval at any realistic capture rate (33ms at 30fps) without
+    // meaningfully delaying shutdown. (The async loop no longer waits here at all: it holds
+    // NeedInput credits until a frame exists — see _needInputCredits.)
     private static readonly TimeSpan NeedInputWaitTimeout = TimeSpan.FromMilliseconds(200);
 
-    private void HandleNeedInput(CancellationToken token)
+    /// <summary>Feeds one queued frame against an outstanding NeedInput credit, if one is
+    /// queued. _frameAvailable's count exactly tracks _pendingFrames.Count (see SubmitFrame),
+    /// so the permit is the gate and a successful Wait(0) means the dequeue below should
+    /// essentially always succeed; single-consumer (this event-loop thread), single-producer
+    /// (whichever thread calls SubmitFrame). Returns false when nothing is queued yet — the
+    /// credit stays outstanding for the next lap instead of expiring.</summary>
+    private bool TryFeedOneFrame()
     {
-        // Blocks for a bounded time instead of the previous Thread.Sleep(1) busy-poll (README risk
-        // #17's first half) — _frameAvailable's count exactly tracks _pendingFrames.Count (see
-        // SubmitFrame), so a successful Wait means TryDequeue below should essentially always
-        // succeed; this remains a single-consumer (this event-loop thread), single-producer
-        // (whichever thread calls SubmitFrame) relationship, so there's no other consumer that could
-        // race this dequeue out from under it.
+        bool permit;
         try
         {
-            if (!_frameAvailable.Wait(NeedInputWaitTimeout, token)) return;
-            // A removed/reset GPU (driver update, TDR) makes every later encode fail or produce
-            // nothing; detect it per frame like the decoder does and end the loop (audit C-20).
-            if (_gpu.Device.DeviceRemovedReason.Failure)
-                throw new InvalidOperationException("显卡设备已丢失（驱动重置或更新），无法继续编码。");
-        }
-        catch (OperationCanceledException)
-        {
-            return; // shutting down — the outer loop's token check ends RunEventLoop next iteration.
+            permit = _frameAvailable.Wait(0);
         }
         catch (ObjectDisposedException)
         {
-            // Bug found (self-review, same audit that found the identical shape in
-            // LiveCastSession/RtpReceiver/RawRtpReceiver/DiscoveryService/TerminalDiscoveryClient —
-            // see this project's README) and fixed here: Dispose() below has the same unchecked-
-            // timeout shape (_cts.Cancel() then _eventLoopTask.Wait(TimeSpan.FromSeconds(2)) without
-            // checking whether that wait actually succeeded, before disposing _frameAvailable
-            // regardless). If this event-loop thread is ever still here when that 2-second wait
-            // expires — plausible given RunEventLoop's own GetEvent() call has no cancellation
-            // support at all, see that method's own doc comment — _frameAvailable can be disposed
-            // while this exact Wait() call is still pending, surfacing as ObjectDisposedException.
-            // Treated the same as cancellation: there is nothing left to do once the thing being
-            // waited on has been torn down.
-            return;
+            // Dispose() cancels then waits a bounded 2s before disposing _frameAvailable
+            // regardless; if this thread is still lapping when that expires, the semaphore
+            // can be disposed under this Wait. Nothing left to feed once torn down — report
+            // "fed" so the credit is spent and the outer loop's token check ends it.
+            return true;
         }
+        if (!permit) return false;
+
+        // A removed/reset GPU (driver update, TDR) makes every later encode fail or produce
+        // nothing; detect it per frame like the decoder does and end the loop (audit C-20).
+        if (_gpu.Device.DeviceRemovedReason.Failure)
+            throw new InvalidOperationException("显卡设备已丢失（驱动重置或更新），无法继续编码。");
 
         if (!_pendingFrames.TryDequeue(out var frame))
         {
             // Should not normally happen given the semaphore accounting above; if it ever does
             // (e.g. a future change adds a second SubmitFrame caller), there's simply nothing to
             // encode this round rather than a reason to crash the event loop.
-            return;
+            return true;
         }
 
         using (frame.Texture)
@@ -345,6 +355,7 @@ public sealed class H264HardwareEncoder : IDisposable
                 }
             }
         }
+        return true;
     }
 
     private bool HandleHaveOutput()
@@ -477,7 +488,7 @@ public sealed class H264HardwareEncoder : IDisposable
     }
 
     /// <summary>Wraps one NV12 texture as a DXGI-surface sample for a synchronous hardware
-    /// encoder (the async path builds the same sample inline in HandleNeedInput).</summary>
+    /// encoder (the async path builds the same sample inline in TryFeedOneFrame).</summary>
     private IMFSample WrapDxgiTexture(ID3D11Texture2D texture, int arraySlice)
     {
         NoteFirstInputTexture(texture);
@@ -601,9 +612,9 @@ public sealed class H264HardwareEncoder : IDisposable
             buffer = MediaFactory.MFCreateMemoryBuffer(info.Size);
 
         var sample = MediaFactory.MFCreateSample();
-        // Same "using (buffer) { sample.AddBuffer(buffer); }" pattern HandleNeedInput already uses:
+        // Same "using (buffer) { sample.AddBuffer(buffer); }" pattern TryFeedOneFrame already uses:
         // AddBuffer shares ownership via its own COM AddRef, so this method's own reference to
-        // buffer can (and must) be released right after — unlike HandleNeedInput's sample, this
+        // buffer can (and must) be released right after — unlike TryFeedOneFrame's sample, this
         // method's sample itself must NOT be wrapped in a using here, since it needs to survive
         // this method returning it to the caller (HandleHaveOutput), which owns disposing it.
         using (buffer)

@@ -70,6 +70,12 @@ public sealed class H264HardwareDecoder : IDisposable
 
     private readonly ConcurrentQueue<(byte[] AccessUnit, long SampleTimeTicks)> _pending = new();
     private readonly SemaphoreSlim _accessUnitAvailable = new(0);
+    // Outstanding METransformNeedInput credits, event-loop thread only. An async MFT raises
+    // NeedInput once per input slot and does not raise it again until that slot is fed, so a
+    // credit that arrives before the first access unit must be remembered, not waited on with
+    // a timeout and dropped (the encoder twin of this bug starved a real hardware encoder
+    // completely, 2026-12-31: needInput=1, ProcessInput never called).
+    private int _needInputCredits;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task? _eventLoopTask;
     private readonly object _lifecycleGate = new();
@@ -422,6 +428,14 @@ public sealed class H264HardwareDecoder : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
+                // Feed first whenever the MFT is owed an access unit and one is queued: the
+                // credit may have arrived long before the unit did (see _needInputCredits).
+                if (_needInputCredits > 0 && TryFeedOneAccessUnit())
+                {
+                    _needInputCredits--;
+                    continue;
+                }
+
                 IMFMediaEvent mediaEvent;
                 try
                 {
@@ -437,7 +451,7 @@ public sealed class H264HardwareDecoder : IDisposable
                 using (mediaEvent)
                 {
                     var eventType = mediaEvent.EventType;
-                    if (eventType == MediaEventTypes.TransformNeedInput) HandleNeedInput(token);
+                    if (eventType == MediaEventTypes.TransformNeedInput) _needInputCredits++;
                     else if (eventType == MediaEventTypes.TransformHaveOutput) HandleHaveOutput();
                     else if (eventType == MediaEventTypes.Error)
                         throw new InvalidOperationException("H.264 decoder MFT reported an error event.");
@@ -459,20 +473,18 @@ public sealed class H264HardwareDecoder : IDisposable
         }
     }
 
-    /// <summary>Bounded wait, for the same reason H264HardwareEncoder bounds its own: if the sender
-    /// stops producing access units the event loop must not park forever holding a NeedInput it can
-    /// never satisfy - it returns and waits for the MFT to ask again, or for Dispose's cancellation
-    /// to be seen on the next lap. 200ms is several frame intervals at any realistic cast rate
-    /// without meaningfully delaying shutdown.</summary>
-    private static readonly TimeSpan NeedInputWaitTimeout = TimeSpan.FromMilliseconds(200);
-
-    private void HandleNeedInput(CancellationToken token)
+    /// <summary>Feeds one queued access unit against an outstanding NeedInput credit, if one is
+    /// queued. The semaphore permit is the gate (its count tracks _pending.Count exactly), so a
+    /// successful Wait(0) means the dequeue below should essentially always succeed. Returns
+    /// false when nothing is queued yet — the credit stays outstanding for the next lap.</summary>
+    private bool TryFeedOneAccessUnit()
     {
-        if (!_accessUnitAvailable.Wait(NeedInputWaitTimeout, token)) return;
-        if (!_pending.TryDequeue(out var queued)) return;
+        if (!_accessUnitAvailable.Wait(0)) return false;
+        if (!_pending.TryDequeue(out var queued)) return false;
 
         EnsureDeviceStillValid();
         SubmitAccessUnitCore(queued.AccessUnit, queued.SampleTimeTicks);
+        return true;
     }
 
     private void SubmitAccessUnitCore(byte[] annexBAccessUnit, long sampleTimeTicks)
@@ -806,12 +818,24 @@ public sealed class H264HardwareDecoder : IDisposable
 
     /// <summary>Steers the decoder's own surface allocation, on the MFT output stream attributes,
     /// before any media type is negotiated. Without these the driver picks both values and this
-    /// code never learns what it picked.</summary>
+    /// code never learns what it picked. Best effort: a transform with no output-stream
+    /// attribute store answers E_NOTIMPL here (2026-12-31: all four enumerated candidates on a
+    /// GPU Terminal died at exactly this step, having already passed the D3D11-aware check and
+    /// accepted the device manager) — that must not abandon an otherwise usable hardware
+    /// decoder, the driver just keeps its default allocation. Any other failure still throws:
+    /// it means the store exists and rejected the values, which is a real configuration error.</summary>
     private static void ConfigureOutputStreamAllocation(IMFTransform decoder)
     {
-        using var outputAttributes = decoder.GetOutputStreamAttributes(OutputStreamId);
-        outputAttributes.Set(MF_SA_D3D11_BINDFLAGS, DecoderBindFlags);
-        outputAttributes.Set(MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, MinimumOutputSampleCount);
+        try
+        {
+            using var outputAttributes = decoder.GetOutputStreamAttributes(OutputStreamId);
+            outputAttributes.Set(MF_SA_D3D11_BINDFLAGS, DecoderBindFlags);
+            outputAttributes.Set(MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, MinimumOutputSampleCount);
+        }
+        catch (Exception ex) when (ex.HResult == unchecked((int)0x80004001))
+        {
+            // E_NOTIMPL: no output-stream attribute store — skip the steering, keep the candidate.
+        }
     }
 
     private static bool OutputProvidesOwnSamples(IMFTransform decoder)

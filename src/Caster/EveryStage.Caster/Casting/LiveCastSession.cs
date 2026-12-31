@@ -633,18 +633,21 @@ public sealed class LiveCastSession : IDisposable
 
     /// <summary>Encoder bitrate tier by captured pixel count (P-24). The bitrate used to be a
     /// fixed 4 Mbps at every resolution — visibly starved at 1440p/4K (blocky text, smeared
-    /// motion), and simply oversized for a 720p secondary screen. Judged by total pixels so the
-    /// tiers are aspect-ratio independent, boundaries inclusive of the named size: at or below
-    /// 1280×720 (921,600 px) → 4 Mbps; at or below 1920×1080 (2,073,600 px) → 8 Mbps; at or
-    /// below 2560×1440 (3,686,400 px) → 12 Mbps; anything above → 16 Mbps. Frame rate stays 30
-    /// regardless (the encoder's declared rate and RunLoop's pacing budget, P-27).</summary>
+    /// motion). Judged by total pixels so the tiers are aspect-ratio independent, boundaries
+    /// inclusive of the named size: at or below 1280×720 (921,600 px) → 8 Mbps; at or below
+    /// 1920×1080 (2,073,600 px) → 16 Mbps; at or below 2560×1440 (3,686,400 px) → 24 Mbps;
+    /// anything above → 32 Mbps. Raised 2026-12-31 at the user's direction (1080p no lower
+    /// than 15 Mbps): this is a trusted-LAN cast, not an internet stream, so the tiers favour
+    /// text sharpness over bandwidth economy — the earlier 4/8/12/16 values were never
+    /// validated on real hardware. Frame rate stays 30 regardless (the encoder's declared
+    /// rate and RunLoop's pacing budget, P-27).</summary>
     private static int SelectBitrateBps(int width, int height)
     {
         long pixels = (long)width * height;
-        if (pixels <= 1280L * 720) return 4_000_000;
-        if (pixels <= 1920L * 1080) return 8_000_000;
-        if (pixels <= 2560L * 1440) return 12_000_000;
-        return 16_000_000;
+        if (pixels <= 1280L * 720) return 8_000_000;
+        if (pixels <= 1920L * 1080) return 16_000_000;
+        if (pixels <= 2560L * 1440) return 24_000_000;
+        return 32_000_000;
     }
 
     /// <summary>Set when the hardware encoder took frames and produced nothing, and the session moved

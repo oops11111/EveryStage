@@ -136,7 +136,7 @@ public sealed class AacAudioEncoder : IDisposable
                 sample.SampleDuration = durationTicks;
                 _nextSampleTime += durationTicks;
 
-                // Unlike H264HardwareEncoder's HandleNeedInput (which only ever calls ProcessInput
+                // Unlike H264HardwareEncoder's TryFeedOneFrame (which only ever calls ProcessInput
                 // once per available frame, driven by the MFT's own METransformNeedInput event),
                 // this is a direct synchronous call with no retry-on-MF_E_NOTACCEPTING handling —
                 // SubmitPcm always fully drains output (below) before returning, so by the time the
