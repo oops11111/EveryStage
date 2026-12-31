@@ -47,6 +47,8 @@ internal sealed class CastReceiverStream : IDeviceCastStream
     public string? LastPresentError => _receiver.LastPresentError;
     public int ConsecutiveProgramPresentErrors => _receiver.ConsecutiveProgramPresentErrors;
     public int ConsecutivePreviewPresentErrors => _receiver.ConsecutivePreviewPresentErrors;
+    public string? DecoderKind => _receiver.DecoderKind;
+    public string? HardwareUnavailableReason => _receiver.HardwareUnavailableReason;
     public bool HasAudio => _receiver.HasAudio;
     public long AudioBytesReceived => _receiver.AudioBytesReceived;
     public string? AudioError => _receiver.AudioError;

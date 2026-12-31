@@ -198,6 +198,10 @@ internal sealed class DeviceCastController : IDisposable
             string castingDevice = info.DeviceId.ToString();
             _receiver.AudioDegraded += reason => _connectionLog.LogCastAudioLost(castingDevice, reason);
             _receiver.Start();
+            // Decoder kind + hardware refusal reason, both outcomes: a present failure's texture
+            // source (DXVA pool vs software upload) is otherwise invisible in the log.
+            if (_receiver.DecoderKind is { } decoderKind)
+                _connectionLog.LogCastDecoder(castingDevice, decoderKind, _receiver.HardwareUnavailableReason);
             if (sameDeviceWasOnProgram)
             {
                 _restoreSnapshot = retainedRestoreSnapshot;

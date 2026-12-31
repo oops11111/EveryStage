@@ -273,6 +273,17 @@ public sealed class CastReceiver : IDisposable
     /// no present has ever thrown.</summary>
     public string? LastPresentError { get; private set; }
 
+    /// <summary>"hardware" or "software" once <see cref="Start"/> has opened the decoder, null
+    /// before. The controller logs it (with <see cref="HardwareUnavailableReason"/>) so a present
+    /// failure can be tied to the texture source that produced the frames.</summary>
+    public string? DecoderKind => _decoder is { } decoder
+        ? decoder.UsesSoftwareDecoder ? "software" : "hardware"
+        : null;
+
+    /// <summary>Why the hardware decoder was not used, when <see cref="DecoderKind"/> is
+    /// "software"; null on the hardware path and before <see cref="Start"/>.</summary>
+    public string? HardwareUnavailableReason => _decoder?.HardwareUnavailableReason;
+
     private static string FormatPresentError(Exception ex) =>
         $"{ex.GetType().Name} 0x{unchecked((uint)ex.HResult):X8}: {ex.Message}";
 

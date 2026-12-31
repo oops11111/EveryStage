@@ -230,7 +230,14 @@ public sealed class SwapChainPresenter : IDisposable
     private static readonly TimeSpan PresentBypassCooldown = TimeSpan.FromMilliseconds(250);
     private ID3D11Texture2D? _validatedTexture;
     private int _validatedArraySize;
+    private Format _validatedTextureFormat;
     private string _validatedTextureDescription = "";
+    // One-entry cache for the enumerator's format-support answer, keyed by enumerator identity:
+    // EnsureProcessor rebuilds the enumerator on size changes, and a new enumerator must be
+    // asked again, but steady-state frames must not pay a driver query each.
+    private ID3D11VideoProcessorEnumerator? _formatSupportEnumerator;
+    private Format _formatSupportFormat;
+    private VideoProcessorFormatSupport _formatSupport;
     private long _lastPresentSuccessTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
     private long _lastPresentBypassTimestamp;
 
@@ -277,7 +284,15 @@ public sealed class SwapChainPresenter : IDisposable
         Stage($"EnsureProcessor(in={frameWidth}x{frameHeight},out={_outputWidth}x{_outputHeight})",
             () => EnsureProcessor(frameWidth, frameHeight));
 
-        using var inputView = Stage($"CreateInputView(arraySlice={arraySlice},tex={_validatedTextureDescription})",
+        // Ask the enumerator whether this format may be a processor input at all, before the
+        // driver answers the same question with a bare E_INVALIDARG from CreateInputView
+        // (2026-12-31 cast log: software-decoded NV12 upload rejected there, support unknown).
+        var formatSupport = Stage($"CheckVideoProcessorFormat({_validatedTextureFormat})",
+            QueryInputFormatSupport);
+        if (!formatSupport.HasFlag(VideoProcessorFormatSupport.Input))
+            throw new PresentStageException("CheckVideoProcessorFormat",
+                $"视频处理器不支持 {_validatedTextureFormat} 作为输入 fmtSupport={formatSupport} tex={_validatedTextureDescription}");
+        using var inputView = Stage($"CreateInputView(arraySlice={arraySlice},tex={_validatedTextureDescription},fmtSupport={formatSupport})",
             () => CreateInputView(decodedTexture, arraySlice));
 
         var stream = new VideoProcessorStream
@@ -366,6 +381,7 @@ public sealed class SwapChainPresenter : IDisposable
         {
             var description = Stage("参数校验(texture.Description)", () => decodedTexture.Description);
             _validatedArraySize = (int)description.ArraySize;
+            _validatedTextureFormat = description.Format;
             _validatedTextureDescription =
                 $"{description.Format} {description.Width}x{description.Height} array={description.ArraySize} bind=0x{(uint)description.BindFlags:X}";
             _validatedTexture = decodedTexture;
@@ -564,11 +580,32 @@ public sealed class SwapChainPresenter : IDisposable
         Stage("CreateVideoProcessorOutputView", CreateOutputView);
     }
 
+    // MAKEFOURCC('N','V','1','2'): 'N' | 'V'<<8 | '1'<<16 | '2'<<24.
+    private const uint Nv12FourCc = 0x3231564E;
+
+    /// <summary>The enumerator's format-support flags for the current frame texture's format,
+    /// cached per enumerator+format (see the cache fields). A failed query throws like any
+    /// other present step; the caller stage-tags it.</summary>
+    private VideoProcessorFormatSupport QueryInputFormatSupport()
+    {
+        if (ReferenceEquals(_formatSupportEnumerator, _enumerator) && _formatSupportFormat == _validatedTextureFormat)
+            return _formatSupport;
+        _enumerator!.CheckVideoProcessorFormat(_validatedTextureFormat, out var support).CheckError();
+        _formatSupportEnumerator = _enumerator;
+        _formatSupportFormat = _validatedTextureFormat;
+        _formatSupport = support;
+        return support;
+    }
+
     private ID3D11VideoProcessorInputView CreateInputView(ID3D11Texture2D texture, int arraySlice)
     {
         var desc = new VideoProcessorInputViewDescription
         {
-            FourCC = 0, // 0 = use the texture's own format (NV12) as produced by the decoder.
+            // NV12 named explicitly instead of 0 ("texture's own format"): the 2026-12-31 cast
+            // failure was this call rejecting a software-uploaded NV12 texture with E_INVALIDARG
+            // while SourceReader pool textures presented fine, and the FourCC is one of the few
+            // parameters that can differ in effect between the two. Other formats keep 0.
+            FourCC = _validatedTextureFormat == Format.NV12 ? Nv12FourCc : 0,
             ViewDimension = VideoProcessorInputViewDimension.Texture2D,
             Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = (uint)arraySlice },
         };

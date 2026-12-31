@@ -33,6 +33,12 @@ internal interface IDeviceCastStream : IDisposable
     /// <c>CastReceiver.ConsecutiveProgramPresentErrors</c>). Defaulted for test doubles.</summary>
     int ConsecutiveProgramPresentErrors => 0;
     int ConsecutivePreviewPresentErrors => 0;
+    /// <summary>"hardware" or "software" once <see cref="Start"/> has opened the decoder, null
+    /// before. Defaulted for test doubles.</summary>
+    string? DecoderKind => null;
+    /// <summary>Why the hardware decoder was not used, when <see cref="DecoderKind"/> is
+    /// "software". Defaulted for test doubles.</summary>
+    string? HardwareUnavailableReason => null;
     bool HasAudio { get; }
     long AudioBytesReceived { get; }
     string? AudioError { get; }
