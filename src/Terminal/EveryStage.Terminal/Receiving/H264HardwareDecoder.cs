@@ -156,6 +156,11 @@ public sealed class H264HardwareDecoder : IDisposable
     /// <summary>Why the hardware decoder was not used, when <see cref="UsesSoftwareDecoder"/>.</summary>
     public string? HardwareUnavailableReason { get; }
 
+    /// <summary>Which input-type variant the decoder accepted (see ConfigureInputType), for the
+    /// cast_decoder log: hardware vendors differ in what they demand, and which variant won is
+    /// the evidence for what this machine's MFT actually required.</summary>
+    public string? InputTypeDescription { get; }
+
     public H264HardwareDecoder(D3D11Device gpu, int width, int height)
     {
         _gpu = gpu;
@@ -163,7 +168,7 @@ public sealed class H264HardwareDecoder : IDisposable
         // with "No matching Media Foundation transform was found."; it now falls back to Windows' own
         // software decoder, the same way the Caster falls back to the software encoder.
         Exception? hardwareFailure = null;
-        (IMFTransform Decoder, IMFMediaEventGenerator? Events, bool Async, bool OwnSamples, IntPtr Handle)? opened = null;
+        (IMFTransform Decoder, IMFMediaEventGenerator? Events, bool Async, bool OwnSamples, IntPtr Handle, string InputType)? opened = null;
         try
         {
             opened = OpenHardware(gpu, width, height);
@@ -194,6 +199,7 @@ public sealed class H264HardwareDecoder : IDisposable
         _isAsynchronous = parts.Async;
         _outputProvidesOwnSamples = parts.OwnSamples;
         _deviceHandle = parts.Handle;
+        InputTypeDescription = parts.InputType;
         if (UsesSoftwareDecoder) ReadSoftwareOutputLayout();
         if (_isAsynchronous) _eventLoopTask = Task.Run(() => RunEventLoop(_cts.Token));
     }
@@ -203,7 +209,7 @@ public sealed class H264HardwareDecoder : IDisposable
     private static string Describe(Exception ex) =>
         ex.Message == "No matching Media Foundation transform was found." ? "没有找到" : ex.Message;
 
-    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr) OpenHardware(D3D11Device gpu, int width, int height)
+    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr, string) OpenHardware(D3D11Device gpu, int width, int height)
     {
         MediaFactory.MFStartup().CheckError();
         try
@@ -245,7 +251,7 @@ public sealed class H264HardwareDecoder : IDisposable
     /// <summary>Full setup for one hardware decoder candidate. On failure cleans up everything
     /// except the transform itself (the enumeration helper disposes that) and rethrows, so the
     /// next candidate can be tried.</summary>
-    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr) ConfigureHardwareDecoder(
+    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr, string) ConfigureHardwareDecoder(
         IMFTransform decoder, D3D11Device gpu, int width, int height)
     {
         IntPtr deviceHandle = IntPtr.Zero;
@@ -281,7 +287,7 @@ public sealed class H264HardwareDecoder : IDisposable
             // 4. Types last. A hardware decoder holding a manager but with no usable D3D11
             //    configuration answers MF_E_UNSUPPORTED_D3D_TYPE here.
             step = "input-type";
-            ConfigureInputType(decoder, width, height);
+            string acceptedInputType = ConfigureInputType(decoder, width, height);
             step = "output-type";
             ConfigureNv12OutputType(decoder);
 
@@ -298,7 +304,7 @@ public sealed class H264HardwareDecoder : IDisposable
             step = "begin-streaming";
             decoder.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
             decoder.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
-            return (decoder, events, isAsynchronous, ownSamples, deviceHandle);
+            return (decoder, events, isAsynchronous, ownSamples, deviceHandle, acceptedInputType);
         }
         catch (Exception ex)
         {
@@ -314,7 +320,7 @@ public sealed class H264HardwareDecoder : IDisposable
     /// <summary>Windows' synchronous software H.264 decoder, deliberately WITHOUT a device manager:
     /// on a machine whose GPU cannot decode H.264, handing it one only invites the same failure. It
     /// decodes into system memory; <see cref="EmitSoftwareOutput"/> uploads each frame.</summary>
-    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr) OpenSoftware(int width, int height)
+    private static (IMFTransform, IMFMediaEventGenerator?, bool, bool, IntPtr, string) OpenSoftware(int width, int height)
     {
         MediaFactory.MFStartup().CheckError();
         IMFTransform? decoder = null;
@@ -328,12 +334,12 @@ public sealed class H264HardwareDecoder : IDisposable
                 null);
             MediaFoundationHelpers.UnlockAsyncIfSupported(decoder);
             RequestLowLatency(decoder);
-            ConfigureInputType(decoder, width, height);
+            string acceptedInputType = ConfigureInputType(decoder, width, height);
             ConfigureNv12OutputType(decoder);
             bool ownSamples = OutputProvidesOwnSamples(decoder);
             decoder.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
             decoder.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
-            return (decoder, null, false, ownSamples, IntPtr.Zero);
+            return (decoder, null, false, ownSamples, IntPtr.Zero, acceptedInputType);
         }
         catch
         {
@@ -768,18 +774,162 @@ public sealed class H264HardwareDecoder : IDisposable
         }
     }
 
-    private static void ConfigureInputType(IMFTransform decoder, int width, int height)
+    /// <summary>Sets the H.264 input type, trying several shapes per candidate and returning the
+    /// name of the one accepted. Vendors disagree about what a decoder input type must carry:
+    /// Microsoft's software decoder accepts major/subtype/frame-size alone, Chromium's old MFT
+    /// engine sent only major/subtype, but the AMD D3D11 hardware playback MFT on a real
+    /// Terminal rejected major/subtype/frame-size with MF_E_INVALIDMEDIATYPE (2027-01-02 cast
+    /// log, [step=input-type] 0xC00D36B4) while the same machine's local SourceReader playback
+    /// — where MF builds the full type from the container, profile/rate/interlace included —
+    /// decodes fine. So: a completed type first (the fields a container would have supplied),
+    /// then a clone of a type the MFT itself offers, then the two historical minimal shapes.
+    /// Every variant's outcome is recorded; if all fail the thrown message carries them plus
+    /// the subtypes the MFT offered, which is what separates "not an H.264 decoder at all"
+    /// (the AMD MJPEG candidate enumerated alongside) from "H.264 decoder, wrong fields".
+    /// Decoders require the INPUT type set before the OUTPUT type can be negotiated - the
+    /// opposite order from H264HardwareEncoder, where the encoder's OUTPUT type goes first.</summary>
+    private static string ConfigureInputType(IMFTransform decoder, int width, int height)
     {
-        var type = MediaFactory.MFCreateMediaType();
-        using (type)
+        var offered = OfferedInputSubtypes(decoder);
+        // Pre-screen only on positive evidence: the MFT enumerated input types, every subtype
+        // read back, and none is H.264. An MFT that will not enumerate before an input type is
+        // set (offered == null) or offers partial types still gets the variant attempts.
+        if (offered is { Count: > 0 } && !offered.Contains(MFVideoFormat_H264))
         {
+            throw new NotSupportedException(
+                $"decoder offers no H.264 input type (offered subtypes: {string.Join(", ", offered.Select(DescribeSubtype))}); skipped");
+        }
+
+        var outcomes = new List<string>();
+        foreach (var (name, build) in InputTypeVariants(decoder, width, height))
+        {
+            IMFMediaType? type = null;
+            try
+            {
+                type = build();
+                if (type == null)
+                {
+                    outcomes.Add($"{name}=unavailable");
+                    continue;
+                }
+                decoder.SetInputType(InputStreamId, type, 0);
+                return $"{name} {width}x{height}";
+            }
+            catch (Exception ex)
+            {
+                outcomes.Add($"{name}=0x{unchecked((uint)ex.HResult):X8}");
+            }
+            finally
+            {
+                type?.Dispose();
+            }
+        }
+        string offeredText = offered == null
+            ? "offered subtypes unknown"
+            : $"offered subtypes: {string.Join(", ", offered.Select(DescribeSubtype))}";
+        throw new InvalidOperationException(
+            $"no H.264 input type variant accepted for {width}x{height} ({string.Join(", ", outcomes)}; {offeredText})");
+    }
+
+    private static IEnumerable<(string Name, Func<IMFMediaType?> Build)> InputTypeVariants(
+        IMFTransform decoder, int width, int height)
+    {
+        // 1. Completed type: what a container-derived type carries. Profile High (100,
+        //    eAVEncH264VProfile_High) matches what the Caster's hardware encoder produces by
+        //    default; frame rate 30/1 is the cast's declared rate.
+        yield return ("full", () =>
+        {
+            var type = MediaFactory.MFCreateMediaType();
             type.Set(MF_MT_MAJOR_TYPE, MFMediaType_Video);
             type.Set(MF_MT_SUBTYPE, MFVideoFormat_H264);
             type.Set(MF_MT_FRAME_SIZE, PackUInt64((uint)width, (uint)height));
-            // Decoders require the INPUT type set before the OUTPUT type can be negotiated - the
-            // opposite order from H264HardwareEncoder, where the encoder's OUTPUT type goes first.
-            decoder.SetInputType(InputStreamId, type, 0);
+            type.Set(MF_MT_FRAME_RATE, PackUInt64(30, 1));
+            type.Set(MF_MT_PIXEL_ASPECT_RATIO, PackUInt64(1, 1));
+            type.Set(MF_MT_INTERLACE_MODE, 2u); // MFVideoInterlace_Progressive
+            type.Set(MF_MT_MPEG2_PROFILE, 100u); // eAVEncH264VProfile_High
+            return type;
+        });
+        // 2. Clone of an H.264 type the MFT itself offers, completed with our frame geometry:
+        //    whatever vendor-private attributes it pre-filled ride along.
+        yield return ("offered-clone", () =>
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                IMFMediaType candidate;
+                try { candidate = decoder.GetInputAvailableType(InputStreamId, i); }
+                catch (Exception) { return null; }
+                using (candidate)
+                {
+                    Guid subtype;
+                    try { subtype = candidate.GetGUID(MF_MT_SUBTYPE); }
+                    catch (Exception) { continue; }
+                    if (subtype != MFVideoFormat_H264) continue;
+                    var type = MediaFactory.MFCreateMediaType();
+                    candidate.CopyAllItems(type);
+                    type.Set(MF_MT_FRAME_SIZE, PackUInt64((uint)width, (uint)height));
+                    type.Set(MF_MT_FRAME_RATE, PackUInt64(30, 1));
+                    type.Set(MF_MT_INTERLACE_MODE, 2u);
+                    return type;
+                }
+            }
+            return null;
+        });
+        // 3. The historical shape (major/subtype/frame-size): accepted by Microsoft's
+        //    software decoder and, before 2027-01-02, assumed universal.
+        yield return ("size-only", () =>
+        {
+            var type = MediaFactory.MFCreateMediaType();
+            type.Set(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+            type.Set(MF_MT_SUBTYPE, MFVideoFormat_H264);
+            type.Set(MF_MT_FRAME_SIZE, PackUInt64((uint)width, (uint)height));
+            return type;
+        });
+        // 4. Bare major/subtype (Chromium's MFT engine shape): some MFTs prefer to learn
+        //    everything from the first SPS and reject geometry they did not ask for.
+        yield return ("bare", () =>
+        {
+            var type = MediaFactory.MFCreateMediaType();
+            type.Set(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+            type.Set(MF_MT_SUBTYPE, MFVideoFormat_H264);
+            return type;
+        });
+    }
+
+    /// <summary>Subtypes from GetInputAvailableType, or null when the MFT will not enumerate
+    /// (or any subtype cannot be read — partial information must not pre-screen a candidate
+    /// out). Capped: a decoder offering more than 16 input types is not a shape we negotiate
+    /// with anyway.</summary>
+    private static List<Guid>? OfferedInputSubtypes(IMFTransform decoder)
+    {
+        var subtypes = new List<Guid>();
+        for (int i = 0; i < 16; i++)
+        {
+            IMFMediaType candidate;
+            try { candidate = decoder.GetInputAvailableType(InputStreamId, i); }
+            catch (Exception)
+            {
+                // MF_E_NO_MORE_TYPES after at least one type is a complete enumeration;
+                // failing on the first is "will not enumerate".
+                return subtypes.Count > 0 ? subtypes : null;
+            }
+            using (candidate)
+            {
+                try { subtypes.Add(candidate.GetGUID(MF_MT_SUBTYPE)); }
+                catch (Exception) { return null; }
+            }
         }
+        return subtypes;
+    }
+
+    private static string DescribeSubtype(Guid subtype)
+    {
+        if (subtype == MFVideoFormat_H264) return "H264";
+        if (subtype == MFVideoFormat_NV12) return "NV12";
+        // MF video subtypes are FourCCs in the first GUID field.
+        byte[] bytes = subtype.ToByteArray();
+        return bytes.Skip(4).All(b => b == 0) || subtype.ToString().EndsWith("-0000-0010-8000-00aa00389b71", StringComparison.OrdinalIgnoreCase)
+            ? System.Text.Encoding.ASCII.GetString(bytes, 0, 4)
+            : subtype.ToString();
     }
 
     private static void ConfigureNv12OutputType(IMFTransform decoder)

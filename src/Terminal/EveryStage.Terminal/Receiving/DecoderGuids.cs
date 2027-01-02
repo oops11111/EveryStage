@@ -24,6 +24,13 @@ internal static class DecoderGuids
     public static readonly Guid MF_MT_MAJOR_TYPE = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
     public static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
     public static readonly Guid MF_MT_FRAME_SIZE = new("1652c33d-d6b2-4012-b834-72030849a37d");
+    // Input-type completion fields (mfapi.h, verified against the mingw-w64 mfapi.h
+    // 2027-01-02): some hardware decoders (AMD's D3D11 playback MFT) reject an H.264
+    // input type carrying only major/subtype/frame-size with MF_E_INVALIDMEDIATYPE.
+    public static readonly Guid MF_MT_FRAME_RATE = new("c459a2e8-3d2c-4e44-b132-fee5156c7bb0");
+    public static readonly Guid MF_MT_PIXEL_ASPECT_RATIO = new("c6376a1e-8d0a-4027-be45-6d9a0ad39bb6");
+    public static readonly Guid MF_MT_INTERLACE_MODE = new("e2724bb8-e676-4806-b4b2-a8d6efb44ccd");
+    public static readonly Guid MF_MT_MPEG2_PROFILE = new("ad76a80b-2d5c-4e0b-b375-64e520137036");
 
     // --- Major types / subtypes ---
     public static readonly Guid MFMediaType_Video = new("73646976-0000-0010-8000-00aa00389b71");

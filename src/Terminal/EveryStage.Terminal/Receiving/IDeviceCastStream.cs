@@ -39,6 +39,8 @@ internal interface IDeviceCastStream : IDisposable
     /// <summary>Why the hardware decoder was not used, when <see cref="DecoderKind"/> is
     /// "software". Defaulted for test doubles.</summary>
     string? HardwareUnavailableReason => null;
+    /// <summary>Which H.264 input-type variant the decoder accepted. Defaulted for test doubles.</summary>
+    string? InputTypeDescription => null;
     bool HasAudio { get; }
     long AudioBytesReceived { get; }
     string? AudioError { get; }

@@ -284,6 +284,10 @@ public sealed class CastReceiver : IDisposable
     /// "software"; null on the hardware path and before <see cref="Start"/>.</summary>
     public string? HardwareUnavailableReason => _decoder?.HardwareUnavailableReason;
 
+    /// <summary>Which H.264 input-type variant the decoder accepted; logged with
+    /// <see cref="DecoderKind"/> so a vendor MFT's requirements are on record.</summary>
+    public string? InputTypeDescription => _decoder?.InputTypeDescription;
+
     private static string FormatPresentError(Exception ex) =>
         $"{ex.GetType().Name} 0x{unchecked((uint)ex.HResult):X8}: {ex.Message}";
 

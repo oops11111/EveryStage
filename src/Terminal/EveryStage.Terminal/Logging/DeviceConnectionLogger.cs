@@ -49,8 +49,9 @@ public sealed class DeviceConnectionLogger
     /// unavailable when it was. Logged for both outcomes — the 2026-12-31 cast present failure
     /// turned out to be on the software path, and nothing in the log said so or why hardware had
     /// been refused, which cost a full diagnostic round.</summary>
-    public void LogCastDecoder(string deviceId, string decoder, string? hardwareUnavailableReason) =>
-        _writer.Write("cast_decoder", new { deviceId, decoder, hardwareUnavailableReason });
+    public void LogCastDecoder(string deviceId, string decoder, string? hardwareUnavailableReason,
+        string? inputType = null) =>
+        _writer.Write("cast_decoder", new { deviceId, decoder, hardwareUnavailableReason, inputType });
 
     /// <summary>A cast lost its audio mid-way (output device removed, persistent audio failure) and
     /// continues as video only.</summary>

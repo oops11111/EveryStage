@@ -201,7 +201,7 @@ internal sealed class DeviceCastController : IDisposable
             // Decoder kind + hardware refusal reason, both outcomes: a present failure's texture
             // source (DXVA pool vs software upload) is otherwise invisible in the log.
             if (_receiver.DecoderKind is { } decoderKind)
-                _connectionLog.LogCastDecoder(castingDevice, decoderKind, _receiver.HardwareUnavailableReason);
+                _connectionLog.LogCastDecoder(castingDevice, decoderKind, _receiver.HardwareUnavailableReason, _receiver.InputTypeDescription);
             if (sameDeviceWasOnProgram)
             {
                 _restoreSnapshot = retainedRestoreSnapshot;

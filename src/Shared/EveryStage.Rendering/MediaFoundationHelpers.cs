@@ -127,7 +127,14 @@ public static class MediaFoundationHelpers
                 {
                     string name = FriendlyName(activation);
                     // Unnamed candidates cannot be told apart, so they are never deduped.
-                    if (!name.StartsWith("(unnamed", StringComparison.Ordinal) && failedNames.Contains(name)) continue;
+                    if (!name.StartsWith("(unnamed", StringComparison.Ordinal) && failedNames.Contains(name))
+                    {
+                        // Recorded, not silent: 2027-01-02 an enumeration counted 4 candidates
+                        // but the diagnostic named only 2 (each AMD MFT registered twice),
+                        // which read as missing candidates rather than deduped ones.
+                        diagnostics.Add($"candidate '{name}' skipped (same name already failed)");
+                        continue;
+                    }
 
                     IMFTransform transform;
                     try
